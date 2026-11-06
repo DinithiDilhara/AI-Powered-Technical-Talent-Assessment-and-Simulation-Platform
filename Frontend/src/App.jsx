@@ -69,10 +69,9 @@ function RequireRole({ role }) {
 function CandidateWorkspaceAccess() {
   const { user, authLoading } = useStore();
   const location = useLocation();
-  const preview = new URLSearchParams(location.search).get('preview') === '1';
 
   if (authLoading) return <SessionCheck />;
-  const redirect = candidateRouteRedirect(user, preview);
+  const redirect = candidateRouteRedirect(user);
   if (redirect) return <Navigate to={redirect} replace state={{ from: location.pathname }} />;
   return <Outlet />;
 }

@@ -11,8 +11,8 @@ export function employerRouteRedirect(user, assessments = []) {
   return user.role === 'employer' ? null : workspacePathFor(user.role, assessments);
 }
 
-export function candidateRouteRedirect(user, preview = false) {
+export function candidateRouteRedirect(user) {
   if (user?.role === 'employer') return '/dashboard';
-  if (user?.role === 'candidate' || preview) return null;
+  if (user?.role === 'candidate') return null;
   return '/login';
 }

@@ -26,9 +26,9 @@ test('protected employer routes reject missing sessions and redirect candidates'
   assert.equal(employerRouteRedirect({ role: 'employer' }, assessments), null);
 });
 
-test('candidate workspace rejects employers and permits only signed-in candidates or explicit previews', () => {
+test('candidate workspace rejects employers and preview bypass attempts', () => {
   assert.equal(candidateRouteRedirect(null), '/login');
+  assert.equal(candidateRouteRedirect(null, true), '/login');
   assert.equal(candidateRouteRedirect({ role: 'employer' }), '/dashboard');
   assert.equal(candidateRouteRedirect({ role: 'candidate' }), null);
-  assert.equal(candidateRouteRedirect(null, true), null);
 });
