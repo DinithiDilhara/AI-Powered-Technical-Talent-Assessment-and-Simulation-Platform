@@ -13,6 +13,7 @@ import { AssessmentList, AssessmentDetails } from './pages/Assessments.jsx';
 import CreateAssessment from './pages/CreateAssessment.jsx';
 import { CandidateDirectory, CandidateDetails, Invitations } from './pages/Candidates.jsx';
 import { CandidateWelcome, CandidateAssessment, CandidateSuccess } from './pages/CandidateFlow.jsx';
+import EngineeringWorkspace from './components/workspace/EngineeringWorkspace.jsx';
 import { Privacy, Settings } from './pages/Settings.jsx';
 import { candidateRouteRedirect, workspacePathFor } from './authFlow.js';
 
@@ -106,6 +107,7 @@ export default function App() {
 
         <Route element={<CandidateWorkspaceAccess />}>
           <Route path="candidate/welcome/:id" element={<CandidateWelcome />} />
+          <Route path="candidate/assessment/:id/workspace" element={<EngineeringWorkspace />} />
           <Route path="candidate/assessment/:id" element={<CandidateAssessment />} />
           <Route path="candidate/success/:id" element={<CandidateSuccess />} />
         </Route>
