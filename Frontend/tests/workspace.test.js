@@ -1,0 +1,49 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {createFile, deleteFile, demoCommand, editFile, normalizeFiles, snapshotFiles, validPath, languageFor, persistWorkspaceFiles, restoreWorkspaceFiles} from '../src/components/workspace/workspaceModel.js';
+import {createDemoService, createHttpWorkspaceService, normalizeResult, normalizeSession} from '../src/components/workspace/workspaceService.js';
+
+const starter = () => normalizeFiles([{path:'src/main.js',content:['const x = 1;','console.log(x);']},{path:'README.md',content:'Hello'}]);
+test('normalizes starter files and detects editor languages',()=>{
+ const files=starter(); assert.equal(files[0].content,'const x = 1;\nconsole.log(x);'); assert.equal(files[0].language,'javascript'); assert.equal(languageFor('main.py'),'python'); assert.equal(languageFor('unknown'),'plaintext');
+});
+test('create supports relative nested paths and does not mutate existing files',()=>{
+ const files=starter(); const file=createFile(files,'src/utils/helper.ts'); assert.equal(file.id,'src/utils/helper.ts'); assert.equal(file.language,'typescript'); assert.equal(files.length,2);
+});
+test('rejects traversal, invalid paths, reserved names and case-insensitive conflicts',()=>{
+ for(const path of ['../x','/etc/passwd','C:/x','a\\b','a//b','a/..','con.txt','a.','a/.hidden','']) assert.throws(()=>validPath(path));
+ for(const path of ['SRC/MAIN.JS','src','README.md/new.js']) assert.throws(()=>createFile(starter(),path));
+});
+test('edits are isolated to selected file and remain in snapshots',()=>{
+ const files=starter(); const edited=editFile(files,'src/main.js','updated'); assert.equal(edited[0].content,'updated'); assert.equal(edited[1].content,'Hello'); assert.notEqual(files[0].content,'updated'); assert.deepEqual(snapshotFiles(edited),[{path:'src/main.js',content:'updated'},{path:'README.md',content:'Hello'}]);
+});
+test('deletion selects another file or null and preserves non-active selection',()=>{
+ const files=starter(); assert.equal(deleteFile(files,'src/main.js','src/main.js').activeId,'README.md'); assert.equal(deleteFile(files,'README.md','src/main.js').activeId,'src/main.js'); assert.equal(deleteFile([files[0]],files[0].id,files[0].id).activeId,null);
+});
+test('demo workspace edits restore after navigating away and returning in the same browser tab',()=>{
+ const values=new Map(); const storage={getItem:key=>values.get(key)??null,setItem:(key,value)=>values.set(key,String(value))};
+ const files=editFile(starter(),'src/main.js','candidate solution');
+ persistWorkspaceFiles('assessment-1-task-2',files,storage);
+ const restored=restoreWorkspaceFiles('assessment-1-task-2',starter(),storage);
+ assert.equal(restored.error,''); assert.equal(restored.files.find(file=>file.path==='src/main.js').content,'candidate solution');
+});
+test('invalid saved workspace data falls back to starter files with a visible warning',()=>{
+ const storage={getItem:()=>'{invalid'};
+ const restored=restoreWorkspaceFiles('broken',starter(),storage);
+ assert.equal(restored.files.length,2); assert.match(restored.error,/could not be restored/);
+});
+test('demo terminal reads current files but never runs arbitrary source or host commands',()=>{
+ const files=starter(); assert.match(demoCommand('ls',files),/src\/main.js/); assert.equal(demoCommand('cat README.md',files),'Hello'); assert.equal(demoCommand('clear',files),null); assert.match(demoCommand('node src/main.js',files),/Unavailable/); assert.match(demoCommand('rm -rf /',files),/Unavailable/); assert.equal(demoCommand('cat ../.env',files),'File not found.');
+});
+test('demo execution and submission are explicitly synthetic',async()=>{
+ const api=createDemoService(); const session=await api.open(); assert.ok(session.files.length); const result=await api.run({files:[]}); assert.equal(result.simulated,true); assert.equal(result.status,'simulated'); assert.equal(result.exitCode,null); assert.equal((await api.submit()).simulated,true);
+});
+test('live service requires token and forwards assessment ID, task ID and file snapshot',async()=>{
+ assert.throws(()=>createHttpWorkspaceService({request:()=>{},assessmentId:'1'}),/Sign in/);
+ const calls=[]; const request=async(path,options)=>{calls.push([path,options]); return path==='/workspaces'?{workspaceId:'ws/1',task:{title:'Real',instructions:[]},files:[{path:'main.js',content:'code'}]}:path.endsWith('/run')?{status:'completed',stdout:'ok',exitCode:0,tests:[{id:1,name:'sample',status:'passed'}]}:{status:'submitted',submissionId:'s1'};};
+ const service=createHttpWorkspaceService({request,token:'token',assessmentId:'1',taskId:'2'}); const session=await service.open(); const result=await service.run(session); const receipt=await service.submit(session);
+ assert.equal(result.simulated,false); assert.equal(receipt.simulated,false); assert.equal(calls[0][1].token,'token'); assert.deepEqual(calls[0][1].body,{assessmentId:'1',taskId:'2'}); assert.equal(calls[1][0],'/workspaces/ws%2F1/run'); assert.deepEqual(calls[1][1].body,{files:[{path:'main.js',content:'code'}]});
+});
+test('invalid live responses and unconfirmed submissions are rejected, never replaced with mock success',async()=>{
+ assert.throws(()=>normalizeSession({workspaceId:1}),/Invalid/); assert.throws(()=>normalizeResult({status:'simulated',tests:[]}),/Invalid/); const service=createHttpWorkspaceService({token:'t',assessmentId:'1',request:async()=>({status:'pending'})}); await assert.rejects(service.submit({workspaceId:'w',files:[]}),/not confirmed/);
+});
