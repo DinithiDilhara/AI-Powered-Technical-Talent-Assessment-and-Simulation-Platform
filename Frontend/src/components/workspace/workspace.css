@@ -78,6 +78,14 @@
   padding: 9px 13px;
 }
 
+.ew-simulation-notice {
+  max-width: 205px;
+  color: #a59a91;
+  font-size: 10px;
+  line-height: 1.35;
+  text-align: right;
+}
+
 .ew-mock-badge {
   display: inline-flex;
   align-items: center;
@@ -532,6 +540,11 @@
 @media (max-width: 420px) {
   .ew-header-actions .btn {
     flex: 1;
+  }
+
+  .ew-simulation-notice {
+    max-width: none;
+    text-align: left;
   }
 
   .ew-console-tabs {

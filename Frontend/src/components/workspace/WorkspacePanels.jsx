@@ -29,7 +29,7 @@ export function WorkspaceFileExplorer({files, activeFileId, onSelectFile, onCrea
           <button type="button" className="ew-delete-file" title={`Delete ${file.path}`} aria-label={`Delete ${file.path}`} disabled={disabled} onClick={() => {if (window.confirm(`Delete ${file.path}?`)) onDelete(file.id);}}><Trash2 size={13}/></button>
         </div>)}
       </div>)}
-      {!files.length && <p className="ew-state">No files. Create a file to start editing.</p>}
+      {!files.length && <p className="ew-state">No starter files are available for this challenge. Create a file to get started.</p>}
     </div>
     <p className="ew-panel-note">{demo ? 'File edits are saved in this browser tab; they are not sent to the server.' : 'Files are sent as a snapshot on Run or Submit.'}</p>
   </section>;
@@ -51,13 +51,12 @@ export function WorkspaceEditor({file, onChange, disabled}) {
     </div>
   </section>;
 }
-export function WorkspaceTaskInstructions({task, duration, demo}) {
+export function WorkspaceTaskInstructions({task, duration}) {
   return <section className="ew-panel ew-instructions" aria-labelledby="ew-task-title">
-    <div className="ew-panel-heading"><h2>Assessment task</h2>{demo && <span className="ew-mock-badge">SIMULATED</span>}</div>
+    <div className="ew-panel-heading"><h2>Assessment task</h2></div>
     <h3 id="ew-task-title">{task.title}</h3>
     <div className="ew-task-meta">{[task.category,task.difficulty,duration ? `${duration} min` : null].filter(Boolean).map((label,i)=><span key={i}>{label}</span>)}</div>
     <p className="ew-task-prompt">{task.prompt}</p><h4>Instructions</h4><ol className="ew-instructions-list">{task.instructions.map((instruction,i)=><li key={i}>{instruction}</li>)}</ol>
-    <div className="ew-task-note"><ClipboardCheck size={16}/><span>{demo ? 'Task details are from the selected assessment. Code execution and evaluation are not connected.' : 'Only public task instructions are displayed. Evaluation is performed by the server.'}</span></div>
   </section>;
 }
 export function WorkspaceConsole({activeTab,onTabChange,files,demo,result,busy,error,stale}) {

@@ -1,4 +1,3 @@
-import { MOCK_WORKSPACE_FILES, MOCK_WORKSPACE_TASK } from './mockWorkspaceData.js';
 import { normalizeFiles, snapshotFiles } from './workspaceModel.js';
 
 export function normalizeSession(response) {
@@ -14,15 +13,14 @@ export function normalizeResult(response) {
   return {status:response.status, simulated:false, stdout:String(response.stdout ?? ''), stderr:String(response.stderr ?? ''), exitCode:response.exitCode ?? null, durationMs:response.durationMs ?? null,
     tests:response.tests.map((test, index) => ({id:String(test.id ?? index), name:String(test.name ?? 'Test case'), status:['passed','failed','skipped'].includes(test.status) ? test.status : 'unknown', message:String(test.message ?? '')}))};
 }
-export function createDemoService(task = MOCK_WORKSPACE_TASK) {
+export function createDemoService(task, files = []) {
   return {
     mode:'demo',
-    async open() { return normalizeSession({workspaceId:'demo-workspace', task, files:MOCK_WORKSPACE_FILES}); },
+    async open() { return normalizeSession({workspaceId:'demo-workspace', task, files}); },
     async run() {
       // A fixed fixture exercises the UI only. Never evaluate candidate source.
-      return {status:'simulated', simulated:true, stdout:'[Example stdout] Task started', stderr:'[Example stderr] Retry limit reached (fixture only)', exitCode:null, durationMs:null, tests:[
-        {id:'example-1', name:'Processes queued tasks in order', status:'passed', message:'Example pass, not measured.'},
-        {id:'example-2', name:'Stops retrying at the configured limit', status:'failed', message:'Example failure, not measured.'},
+      return {status:'simulated', simulated:true, stdout:'[Example output — not executed] Placeholder output only.', stderr:'[Example diagnostics — not executed] No program was run.', exitCode:null, durationMs:null, tests:[
+        {id:'example-1', name:'Example check (not evaluated)', status:'skipped', message:'Not evaluated; illustrative placeholder only. No code was executed.'},
       ]};
     },
     async submit() { return {simulated:true, message:'Submission acknowledged locally. Nothing was sent or recorded by the backend.'}; },

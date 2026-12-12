@@ -9,14 +9,15 @@ import {
   findWorkspaceChallenge,
   taskForChallenge,
 } from './candidateWorkspace.js';
-import {MOCK_WORKSPACE_FILES} from './mockWorkspaceData.js';
+import {getMockWorkspaceFiles, LEGACY_GENERIC_WORKSPACE_FILES} from './mockWorkspaceData.js';
 import {
   createFile,
   deleteFile,
   editFile,
   normalizeFiles,
   persistWorkspaceFiles,
-  restoreWorkspaceFiles,
+  restoreChallengeWorkspaceFiles,
+  workspaceStorageKeys,
 } from './workspaceModel.js';
 import {createDemoService, createHttpWorkspaceService} from './workspaceService.js';
 import {WorkspaceConsole, WorkspaceEditor, WorkspaceFileExplorer, WorkspaceTaskInstructions} from './WorkspacePanels.jsx';
@@ -45,11 +46,15 @@ export default function EngineeringWorkspace() {
   return <Workspace key={`${id}:${taskId}:${demo}:${user?.id ?? 'guest'}`} id={id} taskId={taskId} assessment={assessment} challenge={challenge} task={task} preview={preview} demo={demo} token={token}/>;
 }
 function Workspace({id,taskId,assessment,challenge,task,preview,demo,token}) {
-  const storageKey = `tf_workspace_${encodeURIComponent(id)}_${encodeURIComponent(taskId)}`;
+  const storageKeys = workspaceStorageKeys(id, taskId);
+  const storageKey = storageKeys.current;
   const [initialState] = useState(() => {
     if (!demo) return {session:null,error:''};
-    const fallbackFiles = normalizeFiles(MOCK_WORKSPACE_FILES);
-    const restored = restoreWorkspaceFiles(storageKey, fallbackFiles);
+    const fallbackFiles = normalizeFiles(getMockWorkspaceFiles(id, taskId));
+    const restored = restoreChallengeWorkspaceFiles(storageKey, fallbackFiles, {
+      legacyKey:storageKeys.legacy,
+      legacyStarterFiles:LEGACY_GENERIC_WORKSPACE_FILES,
+    });
     return {
       session:{workspaceId:'demo-workspace',task,files:restored.files},
       error:restored.error,
@@ -69,7 +74,7 @@ function Workspace({id,taskId,assessment,challenge,task,preview,demo,token}) {
   const activeFile = files.find(file=>file.id===activeId);
   const disabled = !!busy || !!receipt;
   const assessmentPath = candidateAssessmentPath(id, challenge, {preview});
-  function service() {return demo ? createDemoService(task) : createHttpWorkspaceService({request:apiRequest,token,assessmentId:id,taskId});}
+  function service() {return demo ? createDemoService(task,getMockWorkspaceFiles(id,taskId)) : createHttpWorkspaceService({request:apiRequest,token,assessmentId:id,taskId});}
   async function perform(action) {
     if (operation.current) return;
     const controller = new AbortController();
@@ -107,23 +112,21 @@ function Workspace({id,taskId,assessment,challenge,task,preview,demo,token}) {
     <header className="ew-header">
       <div className="ew-brand"><Logo/><span className="ew-header-divider"/><Link className="ew-back-link" to={assessmentPath}><ArrowLeft size={15}/>Candidate assessment</Link></div>
       <div className="ew-assessment-title"><span className="ew-header-kicker">ENGINEERING WORKSPACE</span><h1>{assessment?.title || 'Engineering assessment'}</h1></div>
-      <div className="ew-header-actions"><span className="ew-mock-badge">{demo?'SIMULATED · NO CODE EXECUTION':'API MODE'}</span>
+      <div className="ew-header-actions">{demo ? <span className="ew-simulation-notice">Code execution and submission are simulated until backend integration.</span> : <span className="ew-mock-badge">API MODE</span>}
         <Button type="button" variant="outline" disabled={disabled || !session || !files.length} onClick={()=>void perform('run')}><Play size={15}/>{busy==='run'?'Running…':'Run Code'}</Button>
         <Button type="button" disabled={disabled || !session || !files.length} onClick={submit}><Send size={15}/>{busy==='submit'?'Submitting…':receipt?'Submitted':'Submit'}</Button>
       </div>
     </header>
     <main className="ew-main">
-      {demo && <div className="ew-notice" role="note">This workspace stores files in this browser tab. Run Code displays fixed example results; the terminal is simulated, and submission is not sent to a server.</div>}
-      {!demo && <div className="ew-notice" role="note">API mode uses the proposed workspace contract. Live terminal transport is not connected. The backend must authorize every request.</div>}
       {error && <div className="ew-notice ew-error" role="alert">{error}</div>}
       {receipt && <div className="ew-notice" role="status">{receipt.message} Editing is locked for this session.</div>}
       {session ? <div className="ew-grid">
         <WorkspaceFileExplorer files={files} activeFileId={activeId} onSelectFile={setActiveId} onCreate={add} onDelete={remove} disabled={disabled} demo={demo}/>
         <WorkspaceEditor file={activeFile} onChange={change} disabled={disabled}/>
-        <WorkspaceTaskInstructions task={session.task} duration={assessment?.duration} demo={demo}/>
+        <WorkspaceTaskInstructions task={session.task} duration={assessment?.duration}/>
         <WorkspaceConsole activeTab={tab} onTabChange={setTab} files={files} demo={demo} result={result} busy={busy} error={error} stale={stale}/>
       </div> : <div className="ew-open"><p>Open your assigned workspace through the backend. No local fallback is used in API mode.</p><Button disabled={!!busy} onClick={()=>void perform('open')}>{busy==='open'?'Opening…':'Open workspace'}</Button></div>}
-      <p className="ew-preview-notice"><Code2 size={14}/>{demo?'Files stay in this browser tab; code execution and server submission are not connected.':'Run and Submit send complete file snapshots. Workspace lifecycle is owned by the backend.'}</p>
+      {!demo && <p className="ew-preview-notice"><Code2 size={14}/>Run and Submit send complete file snapshots. Workspace lifecycle is owned by the backend.</p>}
     </main>
   </div>;
 }

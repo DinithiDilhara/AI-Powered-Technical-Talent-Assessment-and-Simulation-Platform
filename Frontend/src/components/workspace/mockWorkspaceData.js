@@ -1,22 +1,6 @@
-export const MOCK_WORKSPACE_TASK = {
-  title: 'Build a retryable task queue',
-  category: 'JavaScript · Algorithms',
-  difficulty: 'Intermediate',
-  prompt:
-    'Implement a small task queue that retries a failed task up to its configured limit before continuing to the next task.',
-  instructions: [
-    'Keep tasks in the order they were added.',
-    'Retry a failed task up to the configured retry limit.',
-    'Continue processing the queue after a task succeeds or exhausts its retries.',
-  ],
-};
-
-export const MOCK_WORKSPACE_FILES = [
+export const LEGACY_GENERIC_WORKSPACE_FILES = [
   {
-    id: 'src/index.js',
-    name: 'index.js',
     path: 'src/index.js',
-    language: 'JavaScript',
     content: [
       "import { createQueue } from './queue.js';",
       '',
@@ -26,13 +10,10 @@ export const MOCK_WORKSPACE_FILES = [
       '});',
       '',
       'await queue.run();',
-    ],
+    ].join('\n'),
   },
   {
-    id: 'src/queue.js',
-    name: 'queue.js',
     path: 'src/queue.js',
-    language: 'JavaScript',
     content: [
       'export function createQueue({ retries = 0 } = {}) {',
       '  const tasks = [];',
@@ -46,13 +27,10 @@ export const MOCK_WORKSPACE_FILES = [
       '    },',
       '  };',
       '}',
-    ],
+    ].join('\n'),
   },
   {
-    id: 'tests/queue.test.js',
-    name: 'queue.test.js',
     path: 'tests/queue.test.js',
-    language: 'JavaScript',
     content: [
       "import { createQueue } from '../src/queue.js';",
       '',
@@ -61,18 +39,106 @@ export const MOCK_WORKSPACE_FILES = [
       '    // TODO: add tests for retry behavior.',
       '  });',
       '});',
-    ],
+    ].join('\n'),
   },
   {
-    id: 'README.md',
-    name: 'README.md',
     path: 'README.md',
-    language: 'Markdown',
     content: [
       '# Retryable task queue',
       '',
       'Implement the queue described in the mock task instructions.',
       'Add tests for successful tasks and exhausted retries.',
-    ],
+    ].join('\n'),
   },
 ];
+
+const challengeFiles = new Map([
+  [
+    JSON.stringify(['TF-1042', 'c2']),
+    [
+      {
+        path: 'src/AsyncSearch.jsx',
+        content: [
+          "import { useEffect, useState } from 'react';",
+          "import { searchResults } from './searchResults.js';",
+          '',
+          'export function AsyncSearch({ query }) {',
+          '  const [results, setResults] = useState([]);',
+          '  const [loading, setLoading] = useState(false);',
+          '  const [error, setError] = useState(\'\');',
+          '',
+          '  useEffect(() => {',
+          '    if (!query) {',
+          '      setResults([]);',
+          '      return;',
+          '    }',
+          '',
+          '    setLoading(true);',
+          '    setError(\'\');',
+          '    searchResults(query)',
+          '      .then(setResults)',
+          '      .catch(() => setError(\'Search failed.\'))',
+          '      .finally(() => setLoading(false));',
+          '  }, [query]);',
+          '',
+          '  return (',
+          '    <section aria-busy={loading}>',
+          '      <h2>Search results</h2>',
+          '      {loading && <p>Loading results...</p>}',
+          '      {error && <p role="alert">{error}</p>}',
+          '      <ul>',
+          '        {results.map((result) => <li key={result}>{result}</li>)}',
+          '      </ul>',
+          '    </section>',
+          '  );',
+          '}',
+        ].join('\n'),
+      },
+      {
+        path: 'src/searchResults.js',
+        content: [
+          'const responseDelays = { r: 160, react: 20 };',
+          '',
+          'export function searchResults(query) {',
+          '  const delay = responseDelays[query] ?? 60;',
+          '  return new Promise((resolve) => {',
+          '    setTimeout(() => resolve([`Result for "${query}"`]), delay);',
+          '  });',
+          '}',
+        ].join('\n'),
+      },
+      {
+        path: 'tests/asyncSearch.test.js',
+        content: [
+          "import test from 'node:test';",
+          "import assert from 'node:assert/strict';",
+          "import { searchResults } from '../src/searchResults.js';",
+          '',
+          "test('an older request can resolve after a newer request', async () => {",
+          "  const olderRequest = searchResults('r');",
+          "  const newerRequest = searchResults('react');",
+          '',
+          '  assert.deepEqual(await newerRequest, [\'Result for "react"\']);',
+          '  assert.deepEqual(await olderRequest, [\'Result for "r"\']);',
+          '});',
+        ].join('\n'),
+      },
+      {
+        path: 'README.md',
+        content: [
+          '# Debug an async flow',
+          '',
+          'The search view can receive responses out of order. Try starting a search',
+          'for "r", then quickly search for "react". The older request may finish',
+          'last and replace the newer results.',
+          '',
+          'Investigate the UI state and add a regression test for the race.',
+        ].join('\n'),
+      },
+    ],
+  ],
+]);
+
+export function getMockWorkspaceFiles(assessmentId, challengeId) {
+  return challengeFiles.get(JSON.stringify([String(assessmentId), String(challengeId)])) ?? [];
+}

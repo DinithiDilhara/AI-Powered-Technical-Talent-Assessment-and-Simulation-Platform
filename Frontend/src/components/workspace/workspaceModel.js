@@ -33,6 +33,13 @@ export function deleteFile(files, id, activeId) {
 export function snapshotFiles(files) {
   return files.map(({path, content}) => ({path, content}));
 }
+export function workspaceStorageKeys(assessmentId, challengeId) {
+  const suffix = `${encodeURIComponent(String(assessmentId))}_${encodeURIComponent(String(challengeId))}`;
+  return {
+    current: `tf_workspace_v2_${suffix}`,
+    legacy: `tf_workspace_${suffix}`,
+  };
+}
 export function restoreWorkspaceFiles(key, fallbackFiles, storage = globalThis.sessionStorage) {
   try {
     const saved = storage?.getItem(key);
@@ -45,6 +52,56 @@ export function restoreWorkspaceFiles(key, fallbackFiles, storage = globalThis.s
       error:'Saved workspace files could not be restored; starter files were loaded.',
     };
   }
+}
+export function restoreChallengeWorkspaceFiles(key, fallbackFiles, {
+  legacyKey,
+  legacyStarterFiles = [],
+  storage = globalThis.sessionStorage,
+} = {}) {
+  let saved;
+  try {
+    saved = storage?.getItem(key);
+  } catch {
+    return {
+      files:fallbackFiles,
+      error:'Saved workspace files could not be read; starter files were loaded.',
+    };
+  }
+  const restored = saved
+    ? restoreWorkspaceFiles(key, fallbackFiles, storage)
+    : {files:fallbackFiles, error:''};
+  if (!legacyKey) return restored;
+
+  let previous;
+  try {
+    previous = storage?.getItem(legacyKey);
+  } catch {
+    return {
+      ...restored,
+      error:[restored.error, 'Previous workspace files could not be checked and were left untouched.'].filter(Boolean).join(' '),
+    };
+  }
+  if (!previous) return restored;
+
+  try {
+    const previousFiles = normalizeFiles(JSON.parse(previous));
+    const genericFiles = normalizeFiles(legacyStarterFiles);
+    if (JSON.stringify(snapshotFiles(previousFiles)) === JSON.stringify(snapshotFiles(genericFiles))) {
+      return restored;
+    }
+  } catch {
+    return {
+      ...restored,
+      warning:'Previous workspace files were preserved but could not be checked for challenge compatibility.',
+      backup:previous,
+    };
+  }
+
+  return {
+    ...restored,
+    warning:'Previous workspace edits were preserved because they do not match this challenge.',
+    backup:previous,
+  };
 }
 export function persistWorkspaceFiles(key, files, storage = globalThis.sessionStorage) {
   storage?.setItem(key, JSON.stringify(snapshotFiles(files)));

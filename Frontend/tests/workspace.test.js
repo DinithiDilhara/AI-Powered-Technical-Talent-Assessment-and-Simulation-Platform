@@ -1,7 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {createFile, deleteFile, demoCommand, editFile, normalizeFiles, snapshotFiles, validPath, languageFor, persistWorkspaceFiles, restoreWorkspaceFiles} from '../src/components/workspace/workspaceModel.js';
+import {createFile, deleteFile, demoCommand, editFile, normalizeFiles, snapshotFiles, validPath, languageFor, persistWorkspaceFiles, restoreWorkspaceFiles, restoreChallengeWorkspaceFiles, workspaceStorageKeys} from '../src/components/workspace/workspaceModel.js';
 import {createDemoService, createHttpWorkspaceService, normalizeResult, normalizeSession} from '../src/components/workspace/workspaceService.js';
+import {getMockWorkspaceFiles, LEGACY_GENERIC_WORKSPACE_FILES} from '../src/components/workspace/mockWorkspaceData.js';
 
 const starter = () => normalizeFiles([{path:'src/main.js',content:['const x = 1;','console.log(x);']},{path:'README.md',content:'Hello'}]);
 test('normalizes starter files and detects editor languages',()=>{
@@ -9,6 +10,9 @@ test('normalizes starter files and detects editor languages',()=>{
 });
 test('create supports relative nested paths and does not mutate existing files',()=>{
  const files=starter(); const file=createFile(files,'src/utils/helper.ts'); assert.equal(file.id,'src/utils/helper.ts'); assert.equal(file.language,'typescript'); assert.equal(files.length,2);
+});
+test('an empty challenge workspace can start with a candidate-created file',()=>{
+ const file=createFile([],'src/solution.js'); assert.deepEqual(snapshotFiles([file]),[{path:'src/solution.js',content:''}]);
 });
 test('rejects traversal, invalid paths, reserved names and case-insensitive conflicts',()=>{
  for(const path of ['../x','/etc/passwd','C:/x','a\\b','a//b','a/..','con.txt','a.','a/.hidden','']) assert.throws(()=>validPath(path));
@@ -32,17 +36,77 @@ test('invalid saved workspace data falls back to starter files with a visible wa
  const restored=restoreWorkspaceFiles('broken',starter(),storage);
  assert.equal(restored.files.length,2); assert.match(restored.error,/could not be restored/);
 });
+test('workspace caches are versioned and scoped to both assessment and challenge',()=>{
+ const first=workspaceStorageKeys('assessment-1','task-2');
+ const otherChallenge=workspaceStorageKeys('assessment-1','task-3');
+ const otherAssessment=workspaceStorageKeys('assessment-2','task-2');
+ assert.match(first.current,/^tf_workspace_v2_/);
+ assert.notEqual(first.current,otherChallenge.current);
+ assert.notEqual(first.current,otherAssessment.current);
+ assert.notEqual(first.current,first.legacy);
+});
+test('legacy generic starter files are replaced without changing the old cache',()=>{
+ const values=new Map();
+ const storage={getItem:key=>values.get(key)??null,setItem:(key,value)=>values.set(key,String(value))};
+ const keys=workspaceStorageKeys('TF-1042','c2');
+ const oldValue=JSON.stringify(snapshotFiles(normalizeFiles(LEGACY_GENERIC_WORKSPACE_FILES)));
+ values.set(keys.legacy,oldValue);
+ const fallback=normalizeFiles(getMockWorkspaceFiles('TF-1042','c2'));
+ const restored=restoreChallengeWorkspaceFiles(keys.current,fallback,{
+  legacyKey:keys.legacy,legacyStarterFiles:LEGACY_GENERIC_WORKSPACE_FILES,storage,
+ });
+ assert.deepEqual(restored.files,fallback);
+ assert.equal(restored.error,'');
+ assert.equal(values.get(keys.legacy),oldValue);
+});
+test('edited legacy files remain intact and are available as a backup while new starter files load',()=>{
+ const values=new Map();
+ const storage={getItem:key=>values.get(key)??null,setItem:(key,value)=>values.set(key,String(value))};
+ const keys=workspaceStorageKeys('TF-1042','c2');
+ const oldFiles=editFile(normalizeFiles(LEGACY_GENERIC_WORKSPACE_FILES),'src/index.js','candidate edits');
+ const oldValue=JSON.stringify(snapshotFiles(oldFiles));
+ values.set(keys.legacy,oldValue);
+ const fallback=normalizeFiles(getMockWorkspaceFiles('TF-1042','c2'));
+ const restored=restoreChallengeWorkspaceFiles(keys.current,fallback,{
+  legacyKey:keys.legacy,legacyStarterFiles:LEGACY_GENERIC_WORKSPACE_FILES,storage,
+ });
+ assert.deepEqual(restored.files,fallback);
+ assert.match(restored.warning,/preserved/);
+ assert.equal(restored.backup,oldValue);
+ assert.equal(values.get(keys.legacy),oldValue);
+ const candidateFiles=editFile(fallback,fallback[0].id,'new challenge work');
+ persistWorkspaceFiles(keys.current,candidateFiles,storage);
+ const revisited=restoreChallengeWorkspaceFiles(keys.current,fallback,{
+  legacyKey:keys.legacy,legacyStarterFiles:LEGACY_GENERIC_WORKSPACE_FILES,storage,
+ });
+ assert.deepEqual(revisited.files,candidateFiles);
+ assert.match(revisited.warning,/preserved/);
+ assert.equal(revisited.backup,oldValue);
+});
 test('demo terminal reads current files but never runs arbitrary source or host commands',()=>{
  const files=starter(); assert.match(demoCommand('ls',files),/src\/main.js/); assert.equal(demoCommand('cat README.md',files),'Hello'); assert.equal(demoCommand('clear',files),null); assert.match(demoCommand('node src/main.js',files),/Unavailable/); assert.match(demoCommand('rm -rf /',files),/Unavailable/); assert.equal(demoCommand('cat ../.env',files),'File not found.');
 });
-test('demo execution and submission are explicitly synthetic',async()=>{
- const api=createDemoService(); const session=await api.open(); assert.ok(session.files.length); const result=await api.run({files:[]}); assert.equal(result.simulated,true); assert.equal(result.status,'simulated'); assert.equal(result.exitCode,null); assert.equal((await api.submit()).simulated,true);
+test('demo execution returns challenge-neutral examples without claiming evaluation',async()=>{
+ const tasks=[{title:'Debug an async flow',instructions:[]},{title:'Implement a retryable task queue',instructions:[]}];
+ const results=await Promise.all(tasks.map(async task=>createDemoService(task).run({files:[]})));
+ assert.deepEqual(results[0],results[1]);
+ for(const result of results){
+  assert.equal(result.simulated,true); assert.equal(result.status,'simulated'); assert.equal(result.exitCode,null);
+  assert.match(result.stdout,/example output.*not executed/i); assert.match(result.stderr,/example diagnostics.*not executed/i);
+  assert.ok(result.tests.length>0); assert.ok(result.tests.every(test=>test.status==='skipped'));
+  assert.ok(result.tests.every(test=>/example check/i.test(test.name)&&/not evaluated/i.test(test.message)));
+  assert.doesNotMatch(JSON.stringify(result),/queue|retry|passed|failed/i);
+ }
+ const task=tasks[0]; const api=createDemoService(task,getMockWorkspaceFiles('TF-1042','c2')); const session=await api.open();
+ assert.ok(session.files.some(file=>file.path==='src/AsyncSearch.jsx')); assert.equal(session.files.some(file=>file.path==='src/queue.js'),false);
+ assert.equal((await api.submit()).simulated,true);
 });
 test('live service requires token and forwards assessment ID, task ID and file snapshot',async()=>{
  assert.throws(()=>createHttpWorkspaceService({request:()=>{},assessmentId:'1'}),/Sign in/);
  const calls=[]; const request=async(path,options)=>{calls.push([path,options]); return path==='/workspaces'?{workspaceId:'ws/1',task:{title:'Real',instructions:[]},files:[{path:'main.js',content:'code'}]}:path.endsWith('/run')?{status:'completed',stdout:'ok',exitCode:0,tests:[{id:1,name:'sample',status:'passed'}]}:{status:'submitted',submissionId:'s1'};};
  const service=createHttpWorkspaceService({request,token:'token',assessmentId:'1',taskId:'2'}); const session=await service.open(); const result=await service.run(session); const receipt=await service.submit(session);
  assert.equal(result.simulated,false); assert.equal(receipt.simulated,false); assert.equal(calls[0][1].token,'token'); assert.deepEqual(calls[0][1].body,{assessmentId:'1',taskId:'2'}); assert.equal(calls[1][0],'/workspaces/ws%2F1/run'); assert.deepEqual(calls[1][1].body,{files:[{path:'main.js',content:'code'}]});
+ assert.deepEqual(snapshotFiles(session.files),[{path:'main.js',content:'code'}]);
 });
 test('invalid live responses and unconfirmed submissions are rejected, never replaced with mock success',async()=>{
  assert.throws(()=>normalizeSession({workspaceId:1}),/Invalid/); assert.throws(()=>normalizeResult({status:'simulated',tests:[]}),/Invalid/); const service=createHttpWorkspaceService({token:'t',assessmentId:'1',request:async()=>({status:'pending'})}); await assert.rejects(service.submit({workspaceId:'w',files:[]}),/not confirmed/);
