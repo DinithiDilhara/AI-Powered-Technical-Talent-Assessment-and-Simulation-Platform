@@ -175,3 +175,23 @@ CREATE INDEX IF NOT EXISTS idx_invitations_assessment_email
 
 CREATE INDEX IF NOT EXISTS idx_invitations_candidate_assessment
     ON assessment_invitations(candidate_id, assessment_id);
+
+CREATE TABLE IF NOT EXISTS workspace_sessions (
+    id UUID PRIMARY KEY,
+    candidate_id INTEGER NOT NULL REFERENCES candidates(id) ON DELETE RESTRICT,
+    assessment_id INTEGER NOT NULL REFERENCES assessments(id) ON DELETE RESTRICT,
+    task_id INTEGER NOT NULL REFERENCES assessment_tasks(id) ON DELETE RESTRICT,
+    submission_id INTEGER NOT NULL REFERENCES submissions(id) ON DELETE RESTRICT,
+    status VARCHAR(20) NOT NULL DEFAULT 'provisioning'
+        CHECK (status IN ('provisioning', 'ready', 'failed', 'terminated', 'expired')),
+    task_snapshot JSONB NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    expires_at TIMESTAMPTZ NOT NULL,
+    last_seen_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    CHECK (expires_at > created_at)
+);
+
+-- A task has one durable workspace identity per candidate. Retrying creation
+-- resumes that identity; terminal sessions cannot silently reset an attempt.
+CREATE UNIQUE INDEX IF NOT EXISTS idx_workspace_candidate_task
+    ON workspace_sessions(candidate_id, task_id);
