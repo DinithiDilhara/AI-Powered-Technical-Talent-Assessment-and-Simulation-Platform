@@ -29,6 +29,8 @@ services:
       JWT_SECRET_KEY: ${JWT_SECRET_KEY:?Set JWT_SECRET_KEY in the root .env}
       CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:5173,http://127.0.0.1:5173}
       FRONTEND_BASE_URL: ${FRONTEND_BASE_URL:-http://localhost:5173}
+      EXECUTION_SERVICE_URL: ${EXECUTION_SERVICE_URL:-}
+      EXECUTION_SERVICE_TOKEN: ${EXECUTION_SERVICE_TOKEN:-}
     ports:
       - "127.0.0.1:8000:8000"
     depends_on:
