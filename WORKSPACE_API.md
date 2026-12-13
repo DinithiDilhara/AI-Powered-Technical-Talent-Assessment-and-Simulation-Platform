@@ -114,9 +114,12 @@ The adapter sends the configured Bearer token and does not follow redirects.
 The service owns image selection, isolation, resource limits, and TTL cleanup.
 Candidate source is never executed on the backend host.
 
-The frontend's proposed `/run` and `/submit` execution/grading endpoints are outside
-this lifecycle implementation. Keep live frontend mode disabled until those
-contracts and endpoints are implemented with teammates.
+Member 3 implements `/workspaces/{uuid}/run`, `/workspaces/{uuid}/submit`, and
+`/workspaces/{uuid}/runs/{uuid}` at the backend boundary. These routes validate
+ownership and persist evaluation evidence. Actual candidate code execution
+requires the Member 4 execution endpoint `POST /workspaces/{uuid}/execute`.
+Until that endpoint exists, run/submit fail safely with `501` and never return
+simulated success in live mode.
 
 ## Tests
 
