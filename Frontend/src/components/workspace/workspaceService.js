@@ -7,11 +7,23 @@ export function normalizeSession(response) {
   return {workspaceId:String(response.workspaceId), task:response.task, files:normalizeFiles(response.files)};
 }
 export function normalizeResult(response) {
-  if (!response || !['completed','failed','timeout','cancelled'].includes(response.status) || !Array.isArray(response.tests)) {
+  const statuses=['completed','failed','timeout','compilation_error','runtime_error','rejected','unavailable','cancelled'];
+  const normalizedTests=response?.test_results ?? response?.tests;
+  if (!response || !statuses.includes(response.status) || !Array.isArray(normalizedTests)) {
     throw new Error('Invalid execution response. Confirm the execution API contract.');
   }
-  return {status:response.status, simulated:false, stdout:String(response.stdout ?? ''), stderr:String(response.stderr ?? ''), exitCode:response.exitCode ?? null, durationMs:response.durationMs ?? null,
-    tests:response.tests.map((test, index) => ({id:String(test.id ?? index), name:String(test.name ?? 'Test case'), status:['passed','failed','skipped'].includes(test.status) ? test.status : 'unknown', message:String(test.message ?? '')}))};
+  return {status:response.status, simulated:false, stdout:String(response.stdout ?? ''), stderr:String(response.stderr ?? ''), exitCode:response.exitCode ?? response.exit_code ?? null, durationMs:response.durationMs ?? response.duration_ms ?? null,
+    testSummary:response.test_summary ?? null,
+    deterministicScore:response.deterministic_score ?? null,
+    runId:response.run_id ?? null,
+    tests:normalizedTests.map((test, index) => ({
+      id:String(test.test_case_id ?? test.id ?? index),
+      name:test.test_name != null ? String(test.test_name) : (test.name != null ? String(test.name) : 'Hidden test'),
+      status:['passed','failed','skipped','timeout','error'].includes(test.status) ? test.status : 'unknown',
+      message:String(test.error_message ?? test.message ?? ''),
+      actualOutput:test.actual_output ?? null,
+      expectedOutput:test.expected_output ?? null,
+    }))};
 }
 export function createDemoService(task, files = []) {
   return {
@@ -38,8 +50,9 @@ export function createHttpWorkspaceService({request, token, assessmentId, taskId
     async run({workspaceId, files}, signal) { return normalizeResult(await post(pathFor(workspaceId,'run'), {files:snapshotFiles(files)}, signal)); },
     async submit({workspaceId, files}, signal) {
       const response = await post(pathFor(workspaceId,'submit'), {files:snapshotFiles(files)}, signal);
-      if (!response?.submissionId || response.status !== 'submitted') throw new Error('Submission was not confirmed by the server.');
-      return {simulated:false, message:`Submission confirmed: ${response.submissionId}`};
+      const submissionId=response?.submissionId ?? response?.submission_id;
+      if (!submissionId || response.status !== 'submitted') throw new Error('Submission was not confirmed by the server.');
+      return {simulated:false, submissionId, run:response.run ? normalizeResult(response.run) : null, message:`Submission confirmed: ${submissionId}`};
     },
   };
 }

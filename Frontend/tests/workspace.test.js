@@ -111,3 +111,27 @@ test('live service requires token and forwards assessment ID, task ID and file s
 test('invalid live responses and unconfirmed submissions are rejected, never replaced with mock success',async()=>{
  assert.throws(()=>normalizeSession({workspaceId:1}),/Invalid/); assert.throws(()=>normalizeResult({status:'simulated',tests:[]}),/Invalid/); const service=createHttpWorkspaceService({token:'t',assessmentId:'1',request:async()=>({status:'pending'})}); await assert.rejects(service.submit({workspaceId:'w',files:[]}),/not confirmed/);
 });
+
+test('live execution normalization supports versioned statuses without exposing hidden fields',()=>{
+ const result=normalizeResult({
+  run_id:'run-1',
+  status:'completed',
+  stdout:'ok',
+  stderr:'',
+  exit_code:0,
+  duration_ms:25,
+  deterministic_score:50,
+  test_results:[
+   {test_case_id:1,test_name:'visible case',status:'passed',actual_output:'[2]',expected_output:'[2]',earned_points:20,maximum_points:20},
+   {test_case_id:2,test_name:null,status:'failed',actual_output:null,expected_output:null,earned_points:0,maximum_points:20,error_message:null},
+  ],
+ });
+ assert.equal(result.runId,'run-1');
+ assert.equal(result.exitCode,0);
+ assert.equal(result.deterministicScore,50);
+ assert.equal(result.tests[0].name,'visible case');
+ assert.equal(result.tests[1].name,'Hidden test');
+ assert.equal(result.tests[1].actualOutput,null);
+ assert.equal(result.tests[1].expectedOutput,null);
+ assert.throws(()=>normalizeResult({status:'invented',test_results:[]}),/Invalid/);
+});

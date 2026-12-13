@@ -8,6 +8,7 @@ from app.routers.assessments import router as assessments_router
 from app.routers.submissions import router as submissions_router
 from app.routers.invitations import router as invitations_router
 from app.routers.workspaces import router as workspaces_router
+from app.routers.evaluation import router as evaluation_router
 from app.schemas import UserRegister
 from app.security import hash_password
 from app.database import get_connection
@@ -33,6 +34,7 @@ app.include_router(assessments_router)
 app.include_router(submissions_router)
 app.include_router(invitations_router)
 app.include_router(workspaces_router)
+app.include_router(evaluation_router)
 
 
 @app.get("/")
