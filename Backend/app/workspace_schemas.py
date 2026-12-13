@@ -29,3 +29,14 @@ class WorkspaceStatus(BaseModel):
     status: Literal["provisioning", "ready", "failed", "terminated", "expired"]
     expiresAt: datetime
     lastSeenAt: datetime
+
+
+class WorkspaceExecutionFile(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    path: str = Field(min_length=1, max_length=160)
+    content: str = Field(max_length=100000)
+
+
+class WorkspaceRunRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    files: list[WorkspaceExecutionFile] = Field(default_factory=list, max_length=100)
