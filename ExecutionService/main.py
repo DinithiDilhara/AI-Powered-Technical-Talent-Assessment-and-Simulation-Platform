@@ -11,7 +11,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from uuid import UUID
 
-from fastapi import Depends, FastAPI, Header, HTTPException, Request, Response
+from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request, Response
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
 from starlette.concurrency import run_in_threadpool
 
@@ -276,6 +276,17 @@ async def execute(workspace_id: UUID, request: Request):
         )
     except ContractError as exc:
         raise HTTPException(422, exc.args[0]) from None
+    if contract.workspace_id != workspace_id:
+        raise HTTPException(409, "Workspace identity does not match")
+
+    # Identity is checked before cache access; completed receipts remain readable
+    # after the workspace lease has ended without admitting new work.
+    try:
+        cached = worker.completed(contract)
+    except ContractError as exc:
+        raise HTTPException(409, exc.args[0]) from None
+    if cached is not None:
+        return cached.model_dump(mode="json")
 
     now = datetime.now(timezone.utc)
     with lock, storage() as db:
@@ -284,9 +295,16 @@ async def execute(workspace_id: UUID, request: Request):
         ).fetchone()
         if session is None:
             raise HTTPException(404, "Workspace not found")
-        if session["state"] != "ready":
+        accepted_submission = (
+            contract.purpose == "task_submission"
+            and contract.accepted_at.timestamp() < session["expires"]
+            and session["state"] in {"ready", "expired", "terminated"}
+        )
+        if session["state"] != "ready" and not accepted_submission:
             raise HTTPException(409, "Workspace is not ready for execution")
         expires = datetime.fromtimestamp(session["expires"], timezone.utc)
+        if contract.accepted_at >= expires:
+            raise HTTPException(409, "Execution was accepted after the workspace deadline")
         try:
             contract.validate_admission(
                 workspace_id=workspace_id,
@@ -296,7 +314,8 @@ async def execute(workspace_id: UUID, request: Request):
         except ContractError as exc:
             raise HTTPException(409, exc.args[0]) from None
     try:
-        observation = await run_in_threadpool(worker.execute, contract)
+        dispatch = worker.submit if request.headers.get("prefer") == "respond-async" else worker.execute
+        observation = await run_in_threadpool(dispatch, contract)
     except ContractError as exc:
         status = 409 if exc.code in {"RUN_CONFLICT", "RUN_IN_PROGRESS", "RUN_TERMINAL"} else 422
         raise HTTPException(status, exc.args[0]) from None
@@ -306,14 +325,40 @@ async def execute(workspace_id: UUID, request: Request):
     return observation.model_dump(mode="json")
 
 
+@app.get(
+    "/workspaces/{workspace_id}/runs/{run_id}",
+    dependencies=[Depends(authenticate)],
+)
+def get_execution(workspace_id: UUID, run_id: UUID, deadline_at: AwareDatetime | None = Query(default=None, alias="deadlineAt")):
+    if execution_worker is None or not execution_gate.enabled:
+        raise HTTPException(503, "Execution results are unavailable")
+    worker = execution_worker
+    observation = worker.observe(run_id, workspace_id)
+    if observation is None:
+        if deadline_at is not None:
+            try:
+                if worker.cleanup_missing(run_id, workspace_id, deadline_at):
+                    raise HTTPException(404, "Execution record is missing; owned resources were cleaned",
+                                        headers={"X-TalentForge-Cleanup": "complete"})
+            except WorkerError:
+                raise HTTPException(503, "Execution cleanup is not confirmed") from None
+        raise HTTPException(404, "Execution run not found")
+    return observation.model_dump(mode="json")
+
+
 @app.delete(
     "/workspaces/{workspace_id}/runs/{run_id}",
     status_code=202,
     dependencies=[Depends(authenticate)],
 )
 def cancel_execution(workspace_id: UUID, run_id: UUID):
-    worker = _require_execution_worker()
+    if execution_worker is None or not execution_gate.enabled:
+        raise HTTPException(503, "Execution cancellation is unavailable")
+    worker = execution_worker
     try:
+        observation = worker.observe(run_id, workspace_id)
+        if observation is not None and observation.execution_state == "finished":
+            return {"status": "cancelled" if observation.outcome == "cancelled" else "completed"}
         cancelled = worker.cancel(run_id, workspace_id)
     except WorkerError as exc:
         log.error("Execution cancellation failed: %s", exc.code)

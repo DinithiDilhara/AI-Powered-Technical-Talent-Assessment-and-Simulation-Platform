@@ -1,8 +1,8 @@
-"""Private v2 wire validation only: no Docker, filesystem, worker, or API effects.
+"""Private v2 wire validation for the gated execution HTTP operation.
 
-Future HTTP handlers must use parse_execute_request, not FastAPI's automatic
-model error response, so candidate source and hidden inputs never appear in
-validation errors. This module deliberately does not register /execute.
+The handler uses parse_execute_request rather than FastAPI's automatic model
+errors so candidate source and hidden inputs never appear in validation errors.
+This module itself has no Docker, filesystem, worker, or API side effects.
 """
 import base64
 import binascii

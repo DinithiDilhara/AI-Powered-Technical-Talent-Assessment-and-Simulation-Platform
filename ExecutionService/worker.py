@@ -10,15 +10,14 @@ from collections.abc import Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timezone
-import io
 import ipaddress
 import json
+import logging
 import os
 from pathlib import Path
 import re
 import sqlite3
 import subprocess
-import tarfile
 import threading
 from typing import Protocol
 from urllib.parse import urlparse
@@ -30,6 +29,7 @@ from .contract_v2 import (
     ContractError,
     ExecuteRequest,
     RunObservation,
+    decode_body,
 )
 from .runtime_policy import (
     DEFAULT_LIMITS,
@@ -48,6 +48,157 @@ _DNS_NAME = re.compile(
     re.ASCII,
 )
 _CONTAINER_ID = re.compile(r"[0-9a-f]{12,64}\Z", re.ASCII)
+_OUTPUT_PROTOCOL_VERSION = "talentforge-process-output-v1"
+_OUTPUT_PROTOCOL_BYTES = 65_536
+_CLI_DIAGNOSTIC_BYTES = 4_096
+log = logging.getLogger(__name__)
+
+# Fixed, trusted helper programs run only inside a fresh restricted container.
+# PID 1 exits at an absolute deadline even when the controller or CLI disappears;
+# Linux then terminates every process in that container's PID namespace.
+_PYTHON_KEEPER = """import os,sys,time
+deadline=float(sys.argv[1])
+monotonic_deadline=time.monotonic()+max(0,min(float(sys.argv[2]),deadline-time.time()))
+while True:
+    remaining=min(deadline-time.time(),monotonic_deadline-time.monotonic())
+    if remaining <= 0: os._exit(0)
+    time.sleep(min(remaining,0.1))
+"""
+_NODE_KEEPER = """const deadline=Number(process.argv[1]);
+const budget=Number(process.argv[2]);
+if (!Number.isFinite(deadline)||!Number.isFinite(budget)) process.exit(1);
+const duration=Math.max(0,Math.min(budget*1000,deadline*1000-Date.now()));
+const monotonicDeadline=process.hrtime.bigint()+BigInt(Math.floor(duration*1e6));
+function tick() {
+  const remaining=Math.min(deadline*1000-Date.now(),Number(monotonicDeadline-process.hrtime.bigint())/1e6);
+  if (remaining<=0) process.exit(0);
+  setTimeout(tick,Math.min(remaining,100));
+}
+tick();
+"""
+
+# Staging happens after tmpfs is mounted and before any candidate process exists.
+# The manifest is constructed from the already validated immutable request. These
+# helpers recheck paths, reject symlinks, and create only exclusive regular files.
+_PYTHON_STAGER = r"""import json,os,re,stat,sys
+raw=sys.stdin.buffer.read(4000001)
+if len(raw)>4000000: raise ValueError('manifest limit')
+files=json.loads(raw)
+if not isinstance(files,list) or not 1<=len(files)<=100: raise ValueError('manifest')
+segment=re.compile(r'[A-Za-z0-9_][A-Za-z0-9_.-]*\Z')
+reserved=re.compile(r'(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|\Z)',re.I)
+total=0
+for item in files:
+    if not isinstance(item,dict) or set(item)!={'path','content'}: raise ValueError('file')
+    name,content=item['path'],item['content']
+    if not isinstance(name,str) or not 1<=len(name)<=160 or not isinstance(content,str): raise ValueError('file')
+    parts=name.split('/')
+    if any(not segment.fullmatch(p) or p.endswith('.') or reserved.match(p) for p in parts): raise ValueError('path')
+    data=content.encode('utf-8'); total+=len(data)
+    if len(data)>100000 or total>1000000: raise ValueError('source limit')
+    parent='/workspace'
+    for part in parts[:-1]:
+        parent+='/'+part
+        try: os.mkdir(parent,0o700)
+        except FileExistsError:
+            if not stat.S_ISDIR(os.lstat(parent).st_mode): raise ValueError('directory')
+    fd=os.open(parent+'/'+parts[-1],os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW,0o444)
+    with os.fdopen(fd,'wb') as target: target.write(data)
+"""
+_NODE_STAGER = r"""const fs=require('node:fs');
+const raw=fs.readFileSync(0);
+if(raw.length>4000000) throw Error('manifest limit');
+const files=JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(raw));
+if(!Array.isArray(files)||files.length<1||files.length>100) throw Error('manifest');
+const segment=/^[A-Za-z0-9_][A-Za-z0-9_.-]*$/;
+const reserved=/^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i;
+let total=0;
+for(const item of files) {
+  if(!item||Object.keys(item).sort().join(',')!=='content,path') throw Error('file');
+  const name=item.path,content=item.content;
+  if(typeof name!=='string'||name.length<1||name.length>160||typeof content!=='string') throw Error('file');
+  const parts=name.split('/');
+  if(parts.some(p=>!segment.test(p)||/[\r\n]/.test(p)||p.endsWith('.')||reserved.test(p))) throw Error('path');
+  const data=Buffer.from(content,'utf8'); total+=data.length;
+  if(data.length>100000||total>1000000) throw Error('source limit');
+  let parent='/workspace';
+  for(const part of parts.slice(0,-1)) {
+    parent+='/'+part;
+    try {fs.mkdirSync(parent,{mode:0o700});}
+    catch(error) {if(error.code!=='EEXIST'||!fs.lstatSync(parent).isDirectory()) throw error;}
+  }
+  const fd=fs.openSync(parent+'/'+parts.at(-1),fs.constants.O_WRONLY|fs.constants.O_CREAT|fs.constants.O_EXCL|fs.constants.O_NOFOLLOW,0o444);
+  try {fs.writeFileSync(fd,data);} finally {fs.closeSync(fd);}
+}
+"""
+
+# These fixed in-container wrappers encode candidate streams separately from
+# Docker CLI diagnostics. They are an OUTPUT FORMAT, not a trust boundary: a
+# candidate sharing their UID may tamper with them or choose its own exit/output.
+# IDs, elapsed time, deadlines, resource ceilings, grading and physical cleanup
+# remain controller/backend responsibilities and are never accepted in this frame.
+_PYTHON_OUTPUT_WRAPPER = r"""import base64,json,os,selectors,subprocess,sys,threading
+data=sys.stdin.buffer.read(16385)
+if len(data)>16384: raise ValueError('stdin limit')
+child=subprocess.Popen(['/usr/local/bin/python','-E','-s','-S','-B','-u',sys.argv[1]],stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.PIPE,cwd='/workspace',shell=False)
+def feed():
+    try: child.stdin.write(data); child.stdin.flush()
+    except (BrokenPipeError,OSError): pass
+    finally:
+        try: child.stdin.close()
+        except OSError: pass
+threading.Thread(target=feed,daemon=True).start()
+streams=[bytearray(),bytearray()]; truncated=[False,False]
+selector=selectors.DefaultSelector()
+selector.register(child.stdout,selectors.EVENT_READ,0)
+selector.register(child.stderr,selectors.EVENT_READ,1)
+overflow=False
+while selector.get_map() and not overflow:
+    for key,_ in selector.select():
+        chunk=os.read(key.fileobj.fileno(),8192)
+        if not chunk: selector.unregister(key.fileobj); continue
+        index=key.data; remaining=16384-len(streams[index])
+        streams[index].extend(chunk[:remaining])
+        if len(chunk)>remaining:
+            truncated[index]=True; overflow=True
+            if child.poll() is None: child.kill()
+            break
+selector.close()
+if overflow:
+    child.stdout.close(); child.stderr.close()
+code=child.wait(timeout=2) if overflow else child.wait()
+frame={'protocolVersion':'talentforge-process-output-v1','exitCode':code,'stdoutBase64':base64.b64encode(streams[0]).decode('ascii'),'stderrBase64':base64.b64encode(streams[1]).decode('ascii'),'stdoutTruncated':truncated[0],'stderrTruncated':truncated[1]}
+sys.stdout.write(json.dumps(frame,separators=(',',':')))
+"""
+_NODE_OUTPUT_WRAPPER = r"""const fs=require('node:fs');
+const spawn=require('node:child_process').spawn;
+const signals=require('node:os').constants.signals;
+const input=fs.readFileSync(0);
+if(input.length>16384) throw Error('stdin limit');
+const child=spawn('/usr/local/bin/node',['--no-addons',process.argv[1]],{cwd:'/workspace',shell:false,stdio:['pipe','pipe','pipe']});
+const streams=[[],[]],sizes=[0,0],truncated=[false,false];
+let overflow=false;
+function capture(index,chunk) {
+  if(overflow) return;
+  const remaining=16384-sizes[index];
+  const kept=chunk.subarray(0,Math.max(0,remaining));
+  if(kept.length) streams[index].push(kept);
+  sizes[index]+=kept.length;
+  if(chunk.length>remaining) {
+    truncated[index]=true; overflow=true; child.kill('SIGKILL');
+    child.stdout.destroy(); child.stderr.destroy();
+  }
+}
+child.stdout.on('data',chunk=>capture(0,chunk));
+child.stderr.on('data',chunk=>capture(1,chunk));
+child.stdin.on('error',()=>{});
+child.once('error',()=>process.exit(1));
+child.once('close',(code,signal)=>{
+  const exitCode=code===null ? -(signals[signal]||255) : code;
+  process.stdout.write(JSON.stringify({protocolVersion:'talentforge-process-output-v1',exitCode,stdoutBase64:Buffer.concat(streams[0]).toString('base64'),stderrBase64:Buffer.concat(streams[1]).toString('base64'),stdoutTruncated:truncated[0],stderrTruncated:truncated[1]}));
+});
+child.stdin.end(input);
+"""
 
 
 class WorkerError(RuntimeError):
@@ -176,6 +327,10 @@ class JobStore:
                     updated_at TEXT NOT NULL
                 )"""
             )
+            columns = {row[1] for row in db.execute("PRAGMA table_info(execution_jobs)")}
+            for name in ("purpose", "identity_json", "runtime_image"):
+                if name not in columns:
+                    db.execute(f"ALTER TABLE execution_jobs ADD COLUMN {name} TEXT")
         try:
             self.path.chmod(0o600)
         except OSError:
@@ -195,7 +350,17 @@ class JobStore:
     def _now():
         return datetime.now(timezone.utc).isoformat()
 
-    def claim(self, request: ExecuteRequest):
+    @staticmethod
+    def _identity(request):
+        return {
+            "contract_version": request.contract_version,
+            "run_id": str(request.run_id),
+            "workspace_id": str(request.workspace_id),
+            "task_id": request.task_id,
+            "source_snapshot_hash": request.source_snapshot_hash,
+        }
+
+    def claim(self, request: ExecuteRequest, *, runtime_image=None, queued=False):
         with self.connect() as db:
             db.execute("BEGIN IMMEDIATE")
             existing = db.execute(
@@ -203,32 +368,81 @@ class JobStore:
             ).fetchone()
             if existing is None:
                 active = db.execute(
-                    "SELECT count(*) FROM execution_jobs WHERE state IN ('queued','running','cancelling')"
+                    """SELECT count(*) FROM execution_jobs
+                       WHERE state IN ('queued','running','cancelling') OR cleanup_state = 'blocked'"""
                 ).fetchone()[0]
                 if active >= DEFAULT_LIMITS.max_concurrent_runs:
                     raise WorkerError("CAPACITY_REACHED", "Execution capacity is unavailable")
-            db.execute(
-                """INSERT OR IGNORE INTO execution_jobs
-                   (run_id, workspace_id, fingerprint, state, cleanup_state, updated_at)
-                   VALUES (?, ?, ?, 'queued', 'pending', ?)""",
-                (str(request.run_id), str(request.workspace_id), request.fingerprint(), self._now()),
-            )
-            row = db.execute(
-                "SELECT * FROM execution_jobs WHERE run_id = ?", (str(request.run_id),)
-            ).fetchone()
-            if row["fingerprint"] != request.fingerprint():
-                raise ContractError("RUN_CONFLICT", "Run identity is already bound to another request")
-            if row["state"] == "queued":
                 db.execute(
-                    "UPDATE execution_jobs SET state = 'running', updated_at = ? WHERE run_id = ?",
-                    (self._now(), str(request.run_id)),
+                    """INSERT INTO execution_jobs
+                       (run_id, workspace_id, fingerprint, state, cleanup_state,
+                        purpose, identity_json, runtime_image, updated_at)
+                       VALUES (?, ?, ?, ?, 'pending', ?, ?, ?, ?)""",
+                    (
+                        str(request.run_id), str(request.workspace_id), request.fingerprint(),
+                        "queued" if queued else "running", request.purpose,
+                        json.dumps(self._identity(request)), runtime_image, self._now(),
+                    ),
                 )
                 return "claimed", None
-            if row["state"] == "finished" and row["observation_json"]:
-                return "finished", RunObservation.model_validate_json(row["observation_json"])
-            if row["state"] in {"running", "cancelling"}:
+            row = existing
+            if (
+                row["workspace_id"] != str(request.workspace_id)
+                or row["fingerprint"] != request.fingerprint()
+                or row["runtime_image"] != runtime_image
+            ):
+                raise ContractError("RUN_CONFLICT", "Run identity is already bound to another request")
+            if row["state"] in {"finished", "cancelled"} and row["observation_json"]:
+                observation = RunObservation.model_validate_json(row["observation_json"])
+                observation.validate_for(request)
+                return "finished", observation
+            if row["state"] in {"queued", "running", "cancelling"}:
                 raise ContractError("RUN_IN_PROGRESS", "Run is already in progress")
             raise ContractError("RUN_TERMINAL", "Run has already reached a terminal state")
+
+    def mark_running(self, run_id: UUID):
+        with self.connect() as db:
+            db.execute(
+                """UPDATE execution_jobs SET
+                   state = CASE WHEN cancellation_requested = 1 THEN 'cancelling' ELSE 'running' END,
+                   updated_at = ? WHERE run_id = ? AND state = 'queued'""",
+                (self._now(), str(run_id)),
+            )
+
+    def get(self, run_id: UUID, workspace_id: UUID):
+        with self.connect() as db:
+            row = db.execute(
+                "SELECT * FROM execution_jobs WHERE run_id = ? AND workspace_id = ?",
+                (str(run_id), str(workspace_id)),
+            ).fetchone()
+        if row is None or not row["identity_json"]:
+            return None
+        if row["observation_json"]:
+            return RunObservation.model_validate_json(row["observation_json"])
+        identity = json.loads(row["identity_json"])
+        if row["state"] in {"failed", "cancelled"} and row["cleanup_state"] == "complete":
+            return RunObservation(**identity, execution_state="finished", cleanup_state="complete", outcome="unavailable")
+        state = {"queued": "queued", "running": "running"}.get(row["state"], "stopping")
+        return RunObservation(**identity, execution_state=state, cleanup_state=row["cleanup_state"])
+
+    def completed(self, request: ExecuteRequest):
+        with self.connect() as db:
+            row = db.execute(
+                "SELECT * FROM execution_jobs WHERE run_id = ?",
+                (str(request.run_id),),
+            ).fetchone()
+        if row is None:
+            return None
+        if (
+            row["workspace_id"] != str(request.workspace_id)
+            or row["fingerprint"] != request.fingerprint()
+        ):
+            raise ContractError("RUN_CONFLICT", "Run identity is already bound to another request")
+        if row["state"] in {"finished", "cancelled"} and row["observation_json"]:
+            observation = RunObservation.model_validate_json(row["observation_json"])
+            observation.validate_for(request)
+            return observation
+        return None
 
     def finish(self, observation: RunObservation):
         with self.connect() as db:
@@ -259,14 +473,15 @@ class JobStore:
                 ),
             )
 
-    def request_cancel(self, run_id: UUID, workspace_id: UUID):
+    def request_cancel(self, run_id: UUID, workspace_id: UUID, *, include_submissions=False):
         with self.connect() as db:
             cursor = db.execute(
                 """UPDATE execution_jobs SET cancellation_requested = 1,
                    state = CASE WHEN state = 'running' THEN 'cancelling' ELSE state END,
                    updated_at = ? WHERE run_id = ? AND workspace_id = ?
+                     AND (purpose = 'preview' OR ? = 1)
                      AND state IN ('queued', 'running', 'cancelling')""",
-                (self._now(), str(run_id), str(workspace_id)),
+                (self._now(), str(run_id), str(workspace_id), int(include_submissions)),
             )
             return cursor.rowcount == 1
 
@@ -280,24 +495,28 @@ class JobStore:
             raise WorkerError("JOB_STATE_UNAVAILABLE", "Execution job state is unavailable")
         return bool(row["cancellation_requested"])
 
-    def active_runs(self, workspace_id: UUID):
+    def active_runs(self, workspace_id: UUID, *, include_submissions=False):
         with self.connect() as db:
             rows = db.execute(
                 """SELECT run_id FROM execution_jobs WHERE workspace_id = ?
+                   AND (purpose = 'preview' OR ? = 1)
                    AND state IN ('queued','running','cancelling')""",
-                (str(workspace_id),),
+                (str(workspace_id), int(include_submissions)),
             ).fetchall()
         return tuple(UUID(row["run_id"]) for row in rows)
 
     def recover_interrupted(self, driver: RuntimeDriver):
         with self.connect() as db:
             rows = db.execute(
-                "SELECT run_id FROM execution_jobs WHERE state IN ('queued','running','cancelling')"
+                """SELECT run_id FROM execution_jobs
+                   WHERE state IN ('queued','running','cancelling') OR cleanup_state = 'blocked'"""
             ).fetchall()
         for row in rows:
             run_id = UUID(row["run_id"])
             driver.cleanup_run(run_id)
-            self.fail(run_id, cleanup_state="complete", cancelled=True)
+            # A controller outage is infrastructure failure, not a candidate
+            # cancellation or evidence of a failed hidden test.
+            self.fail(run_id, cleanup_state="complete")
 
 
 class DockerRuntimeDriver:
@@ -337,29 +556,28 @@ class DockerRuntimeDriver:
     def _safe_container_name(run_id, test_case_id):
         return f"tf-exec-{run_id.hex}-{test_case_id}-{uuid4().hex[:12]}"
 
-    @staticmethod
-    def _source_archive(request):
-        archive = io.BytesIO()
-        with tarfile.open(fileobj=archive, mode="w") as tar:
-            for source in request.files:
-                data = source.content.encode("utf-8")
-                item = tarfile.TarInfo(source.path)
-                item.size = len(data)
-                item.mode = 0o444
-                item.uid = DEFAULT_LIMITS.candidate_uid
-                item.gid = DEFAULT_LIMITS.candidate_gid
-                item.mtime = 0
-                tar.addfile(item, fileobj=io.BytesIO(data))
-        archive.seek(0)
-        return archive.getvalue()
+    def runtime_image(self, request):
+        return self.gate.runtimes[request.runtime].image
 
-    def _create(self, request, test_case_id, name, runtime):
+    @staticmethod
+    def _source_manifest(request):
+        payload = json.dumps(
+            [{"path": source.path, "content": source.content} for source in request.files],
+            ensure_ascii=False, separators=(",", ":"), allow_nan=False,
+        ).encode("utf-8")
+        if len(payload) > DEFAULT_LIMITS.internal_body_bytes:
+            raise WorkerError("SOURCE_STAGE_FAILED", "Source files could not be staged")
+        return payload
+
+    def _create(self, request, test_case_id, name, runtime, deadline):
         limits = DEFAULT_LIMITS
         spec = runtime.spec
+        remaining = max(0.0, deadline - time.monotonic())
+        wall_deadline = datetime.now(timezone.utc).timestamp() + remaining
         keeper_args = (
-            ("-c", "import time; time.sleep(3600)")
+            (*spec.fixed_args, "-c", _PYTHON_KEEPER, str(wall_deadline), str(remaining))
             if spec.identifier == "python-3.12"
-            else ("-e", "setInterval(()=>{},2147483647)")
+            else (*spec.fixed_args, "-e", _NODE_KEEPER, str(wall_deadline), str(remaining))
         )
         command = self._command(
             "create",
@@ -371,10 +589,10 @@ class DockerRuntimeDriver:
             "--read-only",
             "--cap-drop", "ALL",
             "--security-opt", "no-new-privileges:true",
-            "--security-opt", "seccomp=default",
+            "--security-opt", "seccomp=builtin",
             "--ulimit", "core=0:0",
             "--ulimit", "nofile=64:64",
-            "--user", f"{limits.candidate_uid}:{limits.candidate_gid}",
+            "--user", f"{limits.keeper_uid}:{limits.keeper_gid}",
             "--memory", f"{limits.memory_limit_mb}m",
             "--memory-swap", f"{limits.memory_limit_mb}m",
             "--cpus", str(limits.cpus),
@@ -389,7 +607,7 @@ class DockerRuntimeDriver:
                 f"/tmp:rw,nosuid,nodev,noexec,size={limits.tmp_tmpfs_mb}m,"
                 f"mode=700,uid={limits.candidate_uid},gid={limits.candidate_gid}"
             ),
-            "--workdir", "/workspace",
+            "--workdir", "/",
             "--pull", "never",
             "--entrypoint", spec.executable,
             runtime.image,
@@ -452,11 +670,14 @@ class DockerRuntimeDriver:
             raise WorkerError("CONTAINER_CLEANUP_FAILED", "Execution container cleanup failed")
 
     def _kill_owned(self, container_id, run_id):
-        if self._inspect_owned(container_id, run_id) is None:
+        item = self._inspect_owned(container_id, run_id)
+        if item is None or not item.get("State", {}).get("Running", True):
             return
         result = self._run_cli(self._command("kill", container_id), timeout=5)
-        if result.returncode and self._inspect_owned(container_id, run_id) is not None:
-            raise WorkerError("RUNTIME_UNAVAILABLE", "Execution runtime is unavailable")
+        if result.returncode:
+            item = self._inspect_owned(container_id, run_id)
+            if item is not None and item.get("State", {}).get("Running", True):
+                raise WorkerError("RUNTIME_UNAVAILABLE", "Execution runtime is unavailable")
 
     @staticmethod
     def _drain(pipe, buffer, limit, overflow):
@@ -470,16 +691,51 @@ class DockerRuntimeDriver:
             if len(chunk) > remaining:
                 overflow.set()
 
+    @staticmethod
+    def _decode_output_frame(payload, test_case_id):
+        """Validate candidate-controlled encoded streams, never CLI diagnostics."""
+        try:
+            frame = decode_body(payload, limit=_OUTPUT_PROTOCOL_BYTES)
+            keys = {
+                "protocolVersion", "exitCode", "stdoutBase64", "stderrBase64",
+                "stdoutTruncated", "stderrTruncated",
+            }
+            if not isinstance(frame, dict) or set(frame) != keys:
+                raise ValueError("Invalid process output fields")
+            if frame["protocolVersion"] != _OUTPUT_PROTOCOL_VERSION:
+                raise ValueError("Unsupported process output protocol")
+            if type(frame["exitCode"]) is not int or not -255 <= frame["exitCode"] <= 255:
+                raise ValueError("Invalid process exit code")
+            if type(frame["stdoutTruncated"]) is not bool or type(frame["stderrTruncated"]) is not bool:
+                raise ValueError("Invalid process output flags")
+            limited = frame["stdoutTruncated"] or frame["stderrTruncated"]
+            status = "output_limit" if limited else ("exited" if frame["exitCode"] == 0 else "runtime_error")
+            # Reuse the private contract's canonical-base64 and byte ceilings.
+            return CaseObservation(
+                test_case_id=test_case_id, process_status=status,
+                exit_code=frame["exitCode"], duration_ms=0,
+                stdout_base64=frame["stdoutBase64"], stderr_base64=frame["stderrBase64"],
+                stdout_truncated=frame["stdoutTruncated"], stderr_truncated=frame["stderrTruncated"],
+            )
+        except (ContractError, ValueError, TypeError):
+            raise WorkerError("OUTPUT_PROTOCOL_INVALID", "Execution output is unavailable") from None
+
     def execute_case(self, request, test_case_id, stdin, deadline, cancel_event):
+        if cancel_event.is_set():
+            return ProcessResult("not_run", None, 0, b"", b"")
+        if time.monotonic() >= deadline:
+            return ProcessResult("timeout", None, 0, b"", b"")
         runtime = self.gate.runtimes[request.runtime]
         name = self._safe_container_name(request.run_id, test_case_id)
-        container_id = self._create(request, test_case_id, name, runtime)
+        container_id = self._create(request, test_case_id, name, runtime, deadline)
         with self._active_lock:
             self._active.setdefault(request.run_id, set()).add(container_id)
         started = time.monotonic()
         status = "runtime_error"
         exit_code = None
         stdout, stderr = bytearray(), bytearray()
+        candidate_stdout, candidate_stderr = b"", b""
+        stdout_truncated = stderr_truncated = False
         out_limit = threading.Event()
         err_limit = threading.Event()
         exec_process = None
@@ -488,20 +744,9 @@ class DockerRuntimeDriver:
                 raise _CaseCancelled
             if time.monotonic() >= deadline:
                 raise _CaseTimedOut
-            archive = self._source_archive(request)
+            manifest = self._source_manifest(request)
             if cancel_event.is_set():
                 raise _CaseCancelled
-            if time.monotonic() >= deadline:
-                raise _CaseTimedOut
-            staged = self._run_cli(
-                self._command("cp", "-", f"{container_id}:/workspace"),
-                input_data=archive,
-                timeout=10,
-            )
-            if cancel_event.is_set():
-                raise _CaseCancelled
-            if staged.returncode:
-                raise WorkerError("SOURCE_STAGE_FAILED", "Source files could not be staged")
             if time.monotonic() >= deadline:
                 raise _CaseTimedOut
             started_container = self._run_cli(self._command("start", container_id))
@@ -511,11 +756,31 @@ class DockerRuntimeDriver:
                 raise WorkerError("CONTAINER_START_FAILED", "Execution container could not be started")
             if time.monotonic() >= deadline:
                 raise _CaseTimedOut
+            helper = _PYTHON_STAGER if request.runtime == "python-3.12" else _NODE_STAGER
+            helper_option = "-c" if request.runtime == "python-3.12" else "-e"
+            staged = self._run_cli(
+                self._command(
+                    "exec", "-i", "--user",
+                    f"{DEFAULT_LIMITS.candidate_uid}:{DEFAULT_LIMITS.candidate_gid}",
+                    "--workdir", "/", container_id, runtime.spec.executable,
+                    *runtime.spec.fixed_args, helper_option, helper,
+                ),
+                input_data=manifest,
+                timeout=max(0.001, min(10.0, deadline - time.monotonic())),
+            )
+            if cancel_event.is_set():
+                raise _CaseCancelled
+            if time.monotonic() >= deadline:
+                raise _CaseTimedOut
+            if staged.returncode:
+                raise WorkerError("SOURCE_STAGE_FAILED", "Source files could not be staged")
             command = self._command(
                 "exec", "-i", "--user",
                 f"{DEFAULT_LIMITS.candidate_uid}:{DEFAULT_LIMITS.candidate_gid}",
-                "--workdir", "/workspace", container_id,
-                runtime.spec.executable, *runtime.spec.fixed_args, request.entry_point,
+                "--workdir", "/", container_id,
+                runtime.spec.executable, *runtime.spec.fixed_args, helper_option,
+                _PYTHON_OUTPUT_WRAPPER if request.runtime == "python-3.12" else _NODE_OUTPUT_WRAPPER,
+                "/workspace/" + request.entry_point,
             )
             try:
                 exec_process = subprocess.Popen(
@@ -532,12 +797,12 @@ class DockerRuntimeDriver:
             readers = (
                 threading.Thread(
                     target=self._drain,
-                    args=(exec_process.stdout, stdout, DEFAULT_LIMITS.stdout_case_bytes, out_limit),
+                    args=(exec_process.stdout, stdout, _OUTPUT_PROTOCOL_BYTES, out_limit),
                     daemon=True,
                 ),
                 threading.Thread(
                     target=self._drain,
-                    args=(exec_process.stderr, stderr, DEFAULT_LIMITS.stderr_case_bytes, err_limit),
+                    args=(exec_process.stderr, stderr, _CLI_DIAGNOSTIC_BYTES, err_limit),
                     daemon=True,
                 ),
             )
@@ -564,9 +829,8 @@ class DockerRuntimeDriver:
                     self._kill_owned(container_id, request.run_id)
                     break
                 if out_limit.is_set() or err_limit.is_set():
-                    status = "output_limit"
                     self._kill_owned(container_id, request.run_id)
-                    break
+                    raise WorkerError("OUTPUT_PROTOCOL_INVALID", "Execution output is unavailable")
                 if time.monotonic() >= deadline:
                     status = "timeout"
                     self._kill_owned(container_id, request.run_id)
@@ -584,10 +848,22 @@ class DockerRuntimeDriver:
             for reader in readers:
                 reader.join(timeout=2)
             writer.join(timeout=2)
-            if status == "runtime_error" and not cancel_event.is_set():
-                status = "exited" if exit_code == 0 else "runtime_error"
-            elif cancel_event.is_set():
+            if cancel_event.is_set():
                 status = "not_run"
+                exit_code = None
+            elif status == "timeout" or time.monotonic() >= deadline:
+                status = "timeout"
+                exit_code = None
+            else:
+                if out_limit.is_set() or err_limit.is_set():
+                    raise WorkerError("OUTPUT_PROTOCOL_INVALID", "Execution output is unavailable")
+                if exit_code != 0 or any(reader.is_alive() for reader in readers) or writer.is_alive():
+                    raise WorkerError("RUNTIME_UNAVAILABLE", "Execution output is unavailable")
+                output = self._decode_output_frame(bytes(stdout), test_case_id)
+                status, exit_code = output.process_status, output.exit_code
+                candidate_stdout = base64.b64decode(output.stdout_base64)
+                candidate_stderr = base64.b64decode(output.stderr_base64)
+                stdout_truncated, stderr_truncated = output.stdout_truncated, output.stderr_truncated
         except _CaseCancelled:
             status = "not_run"
         except _CaseTimedOut:
@@ -616,8 +892,8 @@ class DockerRuntimeDriver:
                                 self._active.pop(request.run_id, None)
         duration = min(max(int((time.monotonic() - started) * 1000), 0), 2_147_483_647)
         return ProcessResult(
-            status, exit_code, duration, bytes(stdout), bytes(stderr),
-            out_limit.is_set(), err_limit.is_set(),
+            status, exit_code, duration, candidate_stdout, candidate_stderr,
+            stdout_truncated, stderr_truncated,
         )
 
     def cancel(self, run_id):
@@ -710,9 +986,65 @@ class ExecutionWorker:
         )
 
     def execute(self, request: ExecuteRequest):
-        claim, cached = self.store.claim(request)
+        claim, cached = self.store.claim(request, runtime_image=self._runtime_image(request))
         if claim == "finished":
             return cached
+        return self._execute_claimed(request)
+
+    def _runtime_image(self, request):
+        resolve = getattr(self.driver, "runtime_image", None)
+        return resolve(request) if resolve is not None else None
+
+    def observe(self, run_id: UUID, workspace_id: UUID):
+        return self.store.get(run_id, workspace_id)
+
+    def cleanup_missing(self, run_id: UUID, workspace_id: UUID, deadline_at: datetime):
+        """Reconcile a lost receipt only after new admission is impossible.
+
+        Never remove a known run through a different workspace identity. Claims
+        precede all Docker effects; expired requests cannot start a new case.
+        """
+        if deadline_at > datetime.now(timezone.utc):
+            return False
+        with self.store.connect() as db:
+            row = db.execute(
+                "SELECT workspace_id FROM execution_jobs WHERE run_id = ?", (str(run_id),),
+            ).fetchone()
+        if row is not None:
+            return False
+        self.driver.cleanup_run(run_id)
+        return True
+
+    def submit(self, request: ExecuteRequest):
+        """Durably admit once; dispatch without keeping an HTTP request alive."""
+        try:
+            claim, cached = self.store.claim(
+                request, runtime_image=self._runtime_image(request), queued=True,
+            )
+        except ContractError as exc:
+            if exc.code != "RUN_IN_PROGRESS":
+                raise
+            return self.observe(request.run_id, request.workspace_id)
+        if claim == "finished":
+            return cached
+        accepted = self.observe(request.run_id, request.workspace_id)
+
+        def background():
+            try:
+                self._execute_claimed(request)
+            except Exception as exc:
+                # Never log source, hidden stdin/output, or exception text.
+                log.error("Execution background run failed (%s)", type(exc).__name__)
+
+        try:
+            threading.Thread(target=background, daemon=True, name="execution-run").start()
+        except RuntimeError:
+            self.store.fail(request.run_id, cleanup_state="complete")
+            raise WorkerError("RUNTIME_UNAVAILABLE", "Execution runtime is unavailable") from None
+        return accepted
+
+    def _execute_claimed(self, request: ExecuteRequest):
+        self.store.mark_running(request.run_id)
         cancel_event = threading.Event()
         with self._lock:
             self._events[request.run_id] = cancel_event
@@ -726,6 +1058,8 @@ class ExecutionWorker:
         try:
             if self.store.cancellation_requested(request.run_id):
                 cancel_event.set()
+            if not cancel_event.is_set() and time.monotonic() >= deadline:
+                raise WorkerError("DEADLINE_ELAPSED", "Execution deadline elapsed before dispatch")
             for test in request.tests:
                 if cancel_event.is_set():
                     outcome = "cancelled"
@@ -817,9 +1151,14 @@ class ExecutionWorker:
             with self._lock:
                 self._events.pop(request.run_id, None)
 
-    def cancel(self, run_id: UUID, workspace_id: UUID):
+    def completed(self, request: ExecuteRequest):
+        return self.store.completed(request)
+
+    def cancel(self, run_id: UUID, workspace_id: UUID, *, include_submissions=False):
         with self._lock:
-            if not self.store.request_cancel(run_id, workspace_id):
+            if not self.store.request_cancel(
+                run_id, workspace_id, include_submissions=include_submissions,
+            ):
                 return False
             event = self._events.get(run_id)
             if event is not None:
@@ -828,9 +1167,9 @@ class ExecutionWorker:
             self.driver.cancel(run_id)
         return True
 
-    def cancel_workspace(self, workspace_id: UUID):
-        for run_id in self.store.active_runs(workspace_id):
-            self.cancel(run_id, workspace_id)
+    def cancel_workspace(self, workspace_id: UUID, *, include_submissions=False):
+        for run_id in self.store.active_runs(workspace_id, include_submissions=include_submissions):
+            self.cancel(run_id, workspace_id, include_submissions=include_submissions)
 
     def recover(self):
         self.driver.recover()

@@ -2,3 +2,9 @@ __pycache__
 workspace-state
 tests
 .env
+.env.*
+*.pem
+*.key
+*.crt
+.git
+.pytest_cache
