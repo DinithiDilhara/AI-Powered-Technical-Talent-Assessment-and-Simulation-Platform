@@ -1,0 +1,156 @@
+{
+    "id":  "TF-DEVELOPMENT-CI-2026-12-15",
+    "scope":  "development-application-image-ci-only",
+    "authorizedBy":  "Project requester, authorized TalentForge security owner",
+    "authorization":  "I am the authorized TalentForge security owner. I explicitly approve a separate, temporary development-CI-only risk acceptance for the previously reviewed BusyBox and SQLite CVEs, expiring at 2026-12-18T00:00:00Z. Approval source: current user instruction, 2026-12-15 Asia/Colombo; not a GitHub review or deployment approval.",
+    "issuedAt":  "2026-12-14T20:47:42Z",
+    "expiresAt":  "2026-12-18T00:00:00Z",
+    "decisionRecord":  "docs/DEVELOPMENT_CI_SECURITY_DECISION.md",
+    "images":  {
+                   "backend":  {
+                                   "sourceTree":  "7b55b05dbbd088feec45ea65d036a459e75aaf8c",
+                                   "baseImage":  "python:3.12-alpine@sha256:bc21b0346f531d55bcf3759f1f03df668fa0f0ba6bb1f5fa50f395f9dd680ea7",
+                                   "packages":  {
+                                                    "busybox":  {
+                                                                    "version":  "1.38.0-r9",
+                                                                    "origin":  "busybox",
+                                                                    "sourceCommit":  "670c4c332e98ff2e88db95867c088c82161d1cf5",
+                                                                    "cves":  [
+                                                                                 "CVE-2026-38753",
+                                                                                 "CVE-2026-38754",
+                                                                                 "CVE-2026-38755"
+                                                                             ]
+                                                                },
+                                                    "busybox-binsh":  {
+                                                                          "version":  "1.38.0-r9",
+                                                                          "origin":  "busybox",
+                                                                          "sourceCommit":  "670c4c332e98ff2e88db95867c088c82161d1cf5",
+                                                                          "cves":  [
+                                                                                       "CVE-2026-38753",
+                                                                                       "CVE-2026-38754",
+                                                                                       "CVE-2026-38755"
+                                                                                   ]
+                                                                      },
+                                                    "ssl_client":  {
+                                                                       "version":  "1.38.0-r9",
+                                                                       "origin":  "busybox",
+                                                                       "sourceCommit":  "670c4c332e98ff2e88db95867c088c82161d1cf5",
+                                                                       "cves":  [
+                                                                                    "CVE-2026-38753",
+                                                                                    "CVE-2026-38754",
+                                                                                    "CVE-2026-38755"
+                                                                                ]
+                                                                   },
+                                                    "sqlite-libs":  {
+                                                                        "version":  "3.54.1-r0",
+                                                                        "origin":  "sqlite",
+                                                                        "sourceCommit":  "f8081b25590214e2695a4faa77c7892bd902a4e8",
+                                                                        "cves":  [
+                                                                                     "CVE-2026-119586"
+                                                                                 ]
+                                                                    }
+                                                },
+                                   "reviewedArtifact":  {
+                                                            "runId":  49386088461,
+                                                            "artifactId":  16805019170,
+                                                            "sourceRevision":  "3fa316a972676d26e8f744ffd3ad4505d73937d2",
+                                                            "imageID":  "sha256:012a63492dca9720310b06521a283cbdf82c6cabb2fa621328c9023d0934701f",
+                                                            "manifestDigest":  "sha256:1f95fa8bd88545c2d8214760717c392824d6d9a93c84fd17871ac32f43172c53"
+                                                        }
+                               },
+                   "frontend":  {
+                                    "sourceTree":  "cb25ae26391b0e97037bdba4626b375e3177fc53",
+                                    "baseImage":  "node:22-alpine@sha256:2dcba0c1231f6aeb65339ab6c76a46f4c1e5f697de5a48243abdcbf50edbc498",
+                                    "packages":  {
+                                                     "busybox":  {
+                                                                     "version":  "1.38.0-r9",
+                                                                     "origin":  "busybox",
+                                                                     "sourceCommit":  "670c4c332e98ff2e88db95867c088c82161d1cf5",
+                                                                     "cves":  [
+                                                                                  "CVE-2026-38753",
+                                                                                  "CVE-2026-38754",
+                                                                                  "CVE-2026-38755"
+                                                                              ]
+                                                                 },
+                                                     "busybox-binsh":  {
+                                                                           "version":  "1.38.0-r9",
+                                                                           "origin":  "busybox",
+                                                                           "sourceCommit":  "670c4c332e98ff2e88db95867c088c82161d1cf5",
+                                                                           "cves":  [
+                                                                                        "CVE-2026-38753",
+                                                                                        "CVE-2026-38754",
+                                                                                        "CVE-2026-38755"
+                                                                                    ]
+                                                                       },
+                                                     "ssl_client":  {
+                                                                        "version":  "1.38.0-r9",
+                                                                        "origin":  "busybox",
+                                                                        "sourceCommit":  "670c4c332e98ff2e88db95867c088c82161d1cf5",
+                                                                        "cves":  [
+                                                                                     "CVE-2026-38753",
+                                                                                     "CVE-2026-38754",
+                                                                                     "CVE-2026-38755"
+                                                                                 ]
+                                                                    }
+                                                 },
+                                    "reviewedArtifact":  {
+                                                             "runId":  49386088461,
+                                                             "artifactId":  16805019170,
+                                                             "sourceRevision":  "3fa316a972676d26e8f744ffd3ad4505d73937d2",
+                                                             "imageID":  "sha256:3d0ca281dd17d5577bf5e45133c670ec190172bd2c7fab20f4d4be9256816b65",
+                                                             "manifestDigest":  "sha256:17d942e09e0a06ff18a135e22bd0e33fca586a6a74fc0e2c68808adcdee0133e"
+                                                         }
+                                },
+                   "controller":  {
+                                      "sourceTree":  "52a7e1b221f6c4e5d2fa73b127be0b6bd4f96cb1",
+                                      "baseImage":  "python:3.12-alpine@sha256:bc21b0346f531d55bcf3759f1f03df668fa0f0ba6bb1f5fa50f395f9dd680ea7",
+                                      "packages":  {
+                                                       "busybox":  {
+                                                                       "version":  "1.38.0-r9",
+                                                                       "origin":  "busybox",
+                                                                       "sourceCommit":  "670c4c332e98ff2e88db95867c088c82161d1cf5",
+                                                                       "cves":  [
+                                                                                    "CVE-2026-38753",
+                                                                                    "CVE-2026-38754",
+                                                                                    "CVE-2026-38755"
+                                                                                ]
+                                                                   },
+                                                       "busybox-binsh":  {
+                                                                             "version":  "1.38.0-r9",
+                                                                             "origin":  "busybox",
+                                                                             "sourceCommit":  "670c4c332e98ff2e88db95867c088c82161d1cf5",
+                                                                             "cves":  [
+                                                                                          "CVE-2026-38753",
+                                                                                          "CVE-2026-38754",
+                                                                                          "CVE-2026-38755"
+                                                                                      ]
+                                                                         },
+                                                       "ssl_client":  {
+                                                                          "version":  "1.38.0-r9",
+                                                                          "origin":  "busybox",
+                                                                          "sourceCommit":  "670c4c332e98ff2e88db95867c088c82161d1cf5",
+                                                                          "cves":  [
+                                                                                       "CVE-2026-38753",
+                                                                                       "CVE-2026-38754",
+                                                                                       "CVE-2026-38755"
+                                                                                   ]
+                                                                      },
+                                                       "sqlite-libs":  {
+                                                                           "version":  "3.54.1-r0",
+                                                                           "origin":  "sqlite",
+                                                                           "sourceCommit":  "f8081b25590214e2695a4faa77c7892bd902a4e8",
+                                                                           "cves":  [
+                                                                                        "CVE-2026-119586"
+                                                                                    ]
+                                                                       }
+                                                   },
+                                      "reviewedArtifact":  {
+                                                               "runId":  49386088461,
+                                                               "artifactId":  16805019170,
+                                                               "sourceRevision":  "3fa316a972676d26e8f744ffd3ad4505d73937d2",
+                                                               "imageID":  "sha256:08a59a0eab49dbd7b3565cd82cb32718af89f89c222fb165796fb28287ae1bf0",
+                                                               "manifestDigest":  "sha256:1cccd7fac023dcf0273073cc2a0c0287dd17f146572e088d226c592bebe93bc6"
+                                                           }
+                                  }
+               }
+}
