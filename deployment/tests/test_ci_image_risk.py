@@ -1,7 +1,9 @@
 """Security-policy regression tests: no actual Docker calls or candidate programs."""
 from copy import deepcopy
+import base64
 from datetime import datetime, timedelta, timezone
 import json
+import hashlib
 from pathlib import Path
 import tempfile
 import unittest
@@ -25,8 +27,12 @@ class ImageRiskTests(unittest.TestCase):
         self.now = datetime.fromisoformat(self.policy['issuedAt'].replace('Z', '+00:00')) + timedelta(hours=1)
         self.packages = {name: {'P': name, 'V': values['version'], 'o': values['origin'], 'c': values['sourceCommit']} for name, values in self.approval['packages'].items()}
         self.image = {'Id': self.identity, 'Config': {'Labels': {'org.opencontainers.image.revision': self.revision}}}
+        config = json.dumps({'os': 'linux', 'architecture': 'amd64', 'config': self.image['Config'], 'rootfs': {'type': 'layers', 'diff_ids': ['sha256:' + 'd' * 64]}}).encode()
+        self.identity = 'sha256:' + hashlib.sha256(config).hexdigest()
+        self.image['Id'] = self.identity
+        manifest = json.dumps({'config': {'digest': self.identity}}).encode()
         self.report = {
-            'source': {'type': 'image', 'target': {'userInput': 'talentforge-backend:ci', 'imageID': self.identity, 'manifestDigest': 'sha256:' + 'c' * 64, 'os': 'linux', 'architecture': 'amd64'}},
+            'source': {'type': 'image', 'target': {'userInput': 'talentforge-backend:ci', 'imageID': self.identity, 'manifestDigest': 'sha256:' + hashlib.sha256(manifest).hexdigest(), 'os': 'linux', 'architecture': 'amd64', 'config': base64.b64encode(config).decode(), 'manifest': base64.b64encode(manifest).decode()}},
             'distro': {'name': 'alpine', 'version': '3.25.0'},
             'descriptor': {'db': {'status': {'valid': True}}}, 'matches': [],
         }
@@ -58,6 +64,29 @@ class ImageRiskTests(unittest.TestCase):
                 saved = deepcopy(self.report)
                 self.report['matches'][0]['vulnerability'][field] = value
                 self.assertEqual(len(self.evaluate()['blocking']), 1)
+                self.report = saved
+
+    def configure_oci_index(self):
+        config = json.loads(base64.b64decode(self.report['source']['target']['config']))
+        self.image.update(Id='sha256:' + 'e' * 64, Descriptor={'digest': 'sha256:' + 'e' * 64}, RepoDigests=['registry.invalid/backend@sha256:' + 'e' * 64], Os='linux', Architecture='amd64', RootFS={'Layers': config['rootfs']['diff_ids']})
+        self.report['source']['target']['repoDigests'] = self.image['RepoDigests'][:]
+
+    def test_oci_index_requires_exact_config_filesystem_and_shared_digest(self):
+        self.configure_oci_index()
+        self.assertEqual(self.evaluate()['blocking'], [])
+        for key, value in (('RepoDigests', []), ('RootFS', {'Layers': ['unreviewed']}), ('Config', {'Env': ['UNREVIEWED=true']})):
+            with self.subTest(key=key):
+                saved = deepcopy(self.image)
+                self.image[key] = value
+                with self.assertRaises(gate.EvidenceError): self.evaluate()
+                self.image = saved
+
+    def test_tampered_export_hashes_and_manifest_config_binding_are_rejected(self):
+        for key, value in (('config', base64.b64encode(b'{}').decode()), ('manifest', base64.b64encode(b'{}').decode()), ('manifestDigest', 'sha256:' + 'f' * 64)):
+            with self.subTest(key=key):
+                saved = deepcopy(self.report)
+                self.report['source']['target'][key] = value
+                with self.assertRaises(gate.EvidenceError): self.evaluate()
                 self.report = saved
 
     def test_newly_available_patch_invalidates_the_exception(self):

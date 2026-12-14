@@ -3,6 +3,8 @@
 This does not alter Grype results. Release/runtime scans never invoke this tool.
 All unknown High/Critical matches and missing/invalid evidence remain blocking.
 """
+import base64
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -61,11 +63,36 @@ def read_packages(database):
     return result
 
 
+def image_identity_matches(target, image):
+    """Verify exported config hashes and bind classic Docker or OCI index IDs."""
+    config_bytes = base64.b64decode(target['config'], validate=True)
+    manifest_bytes = base64.b64decode(target['manifest'], validate=True)
+    config, manifest = json.loads(config_bytes), json.loads(manifest_bytes)
+    if (target['imageID'] != 'sha256:' + hashlib.sha256(config_bytes).hexdigest()
+            or target['manifestDigest'] != 'sha256:' + hashlib.sha256(manifest_bytes).hexdigest()
+            or manifest['config']['digest'] != target['imageID']):
+        return False
+    if image['Id'] == target['imageID']:
+        return True
+    # Containerd-backed Docker exposes an index/manifest ID instead of a config
+    # ID. Require immutable repository identity AND the same execution config
+    # and ordered filesystem content hashes; matching mutable tags is insufficient.
+    return (
+        image.get('Descriptor', {}).get('digest') == image['Id']
+        and bool(set(image.get('RepoDigests', [])) & set(target.get('repoDigests', [])))
+        and config.get('os') == image.get('Os') == 'linux'
+        and config.get('architecture') == image.get('Architecture') == 'amd64'
+        and config.get('config') == image.get('Config')
+        and config.get('rootfs', {}).get('diff_ids') == image.get('RootFS', {}).get('Layers')
+        and bool(config.get('rootfs', {}).get('diff_ids'))
+    )
+
+
 def evaluate(report, approval, *, component, image, packages, sqlite_cli, revision, scan_outcome):
     target = report['source']['target']
     if (scan_outcome not in {'success', 'failure'} or report['source']['type'] != 'image'
             or target['userInput'] != COMPONENTS[component][1]
-            or target['imageID'] != image['Id']
+            or not image_identity_matches(target, image)
             or target.get('os') != 'linux' or target.get('architecture') != 'amd64'
             or not re.fullmatch(r'sha256:[0-9a-f]{64}', target.get('manifestDigest', ''))
             or image.get('Config', {}).get('Labels', {}).get('org.opencontainers.image.revision') != revision
@@ -108,7 +135,7 @@ def evaluate(report, approval, *, component, image, packages, sqlite_cli, revisi
     if (scan_outcome == 'failure' and not accepted and not blocked) or (scan_outcome == 'success' and (accepted or blocked)):
         raise EvidenceError('Raw scanner status is inconsistent with its complete High/Critical results')
     return {
-        'component': component, 'imageID': target['imageID'], 'manifestDigest': target['manifestDigest'],
+        'component': component, 'imageID': target['imageID'], 'dockerImageID': image['Id'], 'manifestDigest': target['manifestDigest'],
         'repoDigests': target.get('repoDigests', []), 'sourceTree': approval['sourceTree'],
         'baseImage': approval['baseImage'], 'accepted': accepted, 'blocking': blocked,
     }
