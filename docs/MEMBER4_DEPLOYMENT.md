@@ -41,7 +41,8 @@ offer it as a production release artifact. Runtime builds require reviewed base
 digests in `MEMBER4_PYTHON_BASE_IMAGE` / `MEMBER4_NODE_BASE_IMAGE`; there is no tag
 fallback. CI builds/scans those recipes only when both approved variables exist.
 Review output provenance and bind the reviewed output digests separately in the
-worker configuration. No runtime image has been approved or built locally.
+worker configuration. Local runtime review artifacts have now been built; none is
+approved, published or bound to the worker. See `MEMBER4_SECURITY_DECISION.md`.
 
 Before publishing is enabled, repository administrators must configure the
 `member4-image-publish` GitHub environment with required reviewers and allowed
@@ -103,9 +104,9 @@ prove isolation.
 The production backend Compose file remains standalone with external PostgreSQL.
 Configure its private `EXECUTION_SERVICE_URL` and token through the approved
 deployment/secret mechanism only when that integration is authorized. Deployment
-automation intentionally stops at configuration: no target host, SSH credential,
-cloud account, migrations against an application database, rollout or rollback
-success is assumed. Apply the additive SQL after backup and migration review.
+automation is default-disabled: no target host, SSH credential, cloud account,
+migrations against an application database, rollout or rollback success is assumed.
+Apply the additive SQL after backup and migration review.
 
 `compose.release.yaml` is an optional overlay for a reviewed backend registry
 digest. It targets the **application host**, never the execution daemon. After
@@ -158,12 +159,68 @@ evidence for:
 5. Task receipts without finalizing the parent assessment; final submission remains
    a separate Member 1/Member 3 operation.
 
+## Protected backend deployment preparation
+
+`.github/workflows/deploy-backend.yml` and `deployment/deploy_backend.py` prepare
+a backend-only release using the existing production/release Compose files.
+No deployment has been attempted. The job is manual, accepts only main/development,
+and cannot schedule unless repository variable `MEMBER4_DEPLOY_ENABLED=true` is
+explicitly configured. Its `apply` input defaults to false (read-only preflight).
+It requires successful CI at the exact checkout revision and a fresh unchanged
+High/Critical image gate. Existing blocking findings therefore prevent promotion.
+
+Administrators must first create the protected `member4-application-deploy`
+environment with independent required reviewers and approved branch restrictions,
+and restrict runner group/label `talentforge-application-release` to this trusted
+workflow. Never expose this application-host runner to PR code. Preprovision
+Python 3.12, Docker/Compose, scoped registry pull credentials, and an existing
+backend deployment; the workflow does not install tools or bootstrap production.
+
+Protected environment variables:
+
+| Variable | Requirement |
+| --- | --- |
+| `MEMBER4_DEPLOY_ENABLED` | `true` after deployment-owner approval, also required at repository level for scheduling |
+| `MEMBER4_MIGRATION_APPROVED` | `true` only after schema compatibility, backup and rollback review |
+| `MEMBER4_BACKEND_REPOSITORY` | Exact approved fully qualified registry/repository; no tag |
+| `MEMBER4_APPLICATION_DOCKER_ID` | Independently recorded application daemon ID, separate from the execution daemon |
+| `MEMBER4_COMPOSE_PROJECT` | Existing application Compose project name |
+| `MEMBER4_PRODUCTION_ENV_FILE` | Absolute preprovisioned runner-owned mode-600 environment file outside checkout |
+
+The supplied new and previous images must be distinct immutable digests in that
+exact repository. The previous digest must already identify the running backend.
+The new image's revision label must match the successful CI commit. Both images
+must be Linux, non-root, without implicit volumes. Docker Desktop is rejected;
+the script explicitly selects the local approved application socket and discards
+inherited remote execution context/TLS settings. Effective Compose configuration
+must contain only the backend and leave execution integration unavailable.
+Compose configuration and Docker error output are captured without printing
+production secrets. No migrations or database/volume management are performed.
+
+With separate deployment authorization, `apply=true` pulls reviewed digests,
+replaces only backend with `--no-build --no-deps --wait`, verifies the actual
+running image, and checks fixed loopback `/health` and `/db-test` (`SELECT 1`).
+On rollout/health failure it restores the verified previous digest and repeats
+health checks; the workflow still fails. If rollback also fails, an operator must
+intervene. External HTTPS ingress and business smoke tests remain separate checks.
+
+The restricted runner can reproduce an approved rollback using its protected
+environment file and the previous digest:
+
+```text
+BACKEND_IMAGE=<approved-previous-repository@sha256:digest> docker compose --project-name <existing-project> --env-file <protected-absolute-env-file> -f compose.production.yaml -f compose.release.yaml up -d --no-build --no-deps --wait --wait-timeout 90 backend
+```
+
+Then verify the image ID, `/health`, `/db-test` and external ingress. This is an
+operator instruction, not a command run in this review. Do not roll back database
+data or assume a previous application digest is schema compatible without review.
+
 ## Deployment work that still requires infrastructure decisions
 
 The existing `compose.production.yaml` continues to configure the backend and an
 external PostgreSQL connection. No deployment command, SSH account, production
 host, cloud role, registry choice, or frontend hosting target has been fabricated.
-Before a deployment workflow is enabled, agree the target, protected environment,
+Before the prepared deployment workflow is enabled, agree the target, protected environment,
 scoped authentication, immutable image promotion, PostgreSQL migration/backup and
 rollback procedure, private ingress/certificates, secret delivery, health checks,
 logging retention, and operational alerting. Verify database migrations on a

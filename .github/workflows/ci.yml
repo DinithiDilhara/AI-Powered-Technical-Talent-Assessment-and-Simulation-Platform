@@ -99,6 +99,8 @@ jobs:
           python-version: "3.12"
       - run: python -m pip install -r Backend/requirements.txt
       - run: python -m compileall -q Backend/app
+      - name: Verify deployment safeguards and workflow gates
+        run: python -B -m unittest discover -s deployment/tests -v
       - name: Audit backend dependencies
         run: |
           python -m pip install pip-audit==2.10.1
@@ -209,7 +211,8 @@ jobs:
           image: talentforge-python-runtime:ci
           fail-build: true
           severity-cutoff: high
-          output-format: table
+          output-format: json
+          output-file: grype-python-runtime.json
       - name: Scan Node runtime image
         id: scan-node-runtime
         if: vars.MEMBER4_PYTHON_BASE_IMAGE != '' && vars.MEMBER4_NODE_BASE_IMAGE != ''
@@ -219,7 +222,8 @@ jobs:
           image: talentforge-node-runtime:ci
           fail-build: true
           severity-cutoff: high
-          output-format: table
+          output-format: json
+          output-file: grype-node-runtime.json
       - name: Scan backend image
         id: scan-backend
         continue-on-error: true
@@ -228,7 +232,8 @@ jobs:
           image: talentforge-backend:ci
           fail-build: true
           severity-cutoff: high
-          output-format: table
+          output-format: json
+          output-file: grype-backend.json
       - name: Scan frontend image
         id: scan-frontend
         continue-on-error: true
@@ -237,7 +242,8 @@ jobs:
           image: talentforge-frontend:ci
           fail-build: true
           severity-cutoff: high
-          output-format: table
+          output-format: json
+          output-file: grype-frontend.json
       - name: Scan execution controller image
         id: scan-execution-controller
         continue-on-error: true
@@ -246,7 +252,16 @@ jobs:
           image: talentforge-execution-controller:ci
           fail-build: true
           severity-cutoff: high
-          output-format: table
+          output-format: json
+          output-file: grype-execution-controller.json
+      - name: Retain independent image scan evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: grype-image-reports
+          path: grype-*.json
+          retention-days: 14
+          if-no-files-found: warn
       - name: Enforce image vulnerability gates
         if: always()
         env:
@@ -255,12 +270,14 @@ jobs:
           BACKEND_SCAN: ${{ steps.scan-backend.outcome }}
           FRONTEND_SCAN: ${{ steps.scan-frontend.outcome }}
           CONTROLLER_SCAN: ${{ steps.scan-execution-controller.outcome }}
+          RUNTIME_SCANS_REQUIRED: ${{ vars.MEMBER4_PYTHON_BASE_IMAGE != '' && vars.MEMBER4_NODE_BASE_IMAGE != '' }}
         run: |
           failed=0
           for scan in "Python runtime:$PYTHON_RUNTIME_SCAN" "Node runtime:$NODE_RUNTIME_SCAN"; do
             name="${scan%%:*}"
             outcome="${scan#*:}"
-            if [ "$outcome" != "success" ] && [ "$outcome" != "skipped" ]; then
+            if { [ "$RUNTIME_SCANS_REQUIRED" = "true" ] && [ "$outcome" != "success" ]; } ||
+               { [ "$RUNTIME_SCANS_REQUIRED" != "true" ] && [ "$outcome" != "skipped" ]; }; then
               echo "::error::$name image scan failed (outcome: $outcome)"
               failed=1
             fi
