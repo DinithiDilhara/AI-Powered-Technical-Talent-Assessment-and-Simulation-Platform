@@ -74,7 +74,13 @@ script is idempotent.
 
 ## Member 4 dependency
 
-The backend has a strict `ExecutionService.execute()` interface. Until Member 4
-implements `POST /workspaces/{workspace_id}/execute`, run and submit return
-`501 Member 4 execution endpoint is not implemented`. The backend never executes
-candidate source on the FastAPI host or fabricates successful results.
+The backend sends strict v2 requests through `ExecutionService.execute()` and
+validates the private run receipt, cleanup state, request identity, source hash,
+and test-case membership before evaluation. It uses this module's comparison
+and scoring helpers rather than trusting execution-service scores.
+
+Run is limited to public test cases. Task submit evaluates all active cases but
+does not finalize the parent assessment submission. Candidate-facing workspace
+responses include only public test outcomes and public-only summaries. The
+execution worker remains default-disabled pending dedicated-host and runtime
+image verification; candidate source is never run by the FastAPI backend.

@@ -107,6 +107,7 @@ class ExecutionStatus(str, Enum):
     completed = "completed"
     failed = "failed"
     timeout = "timeout"
+    cancelled = "cancelled"
     compilation_error = "compilation_error"
     runtime_error = "runtime_error"
     rejected = "rejected"
@@ -147,7 +148,7 @@ class TestResultInput(BaseModel):
     status: TestResultStatus
     actual_output: JsonValue | str | None = None
     expected_output: JsonValue | str | None = None
-    execution_time_ms: int = Field(default=0, ge=0, le=300000)
+    execution_time_ms: int = Field(default=0, ge=0, le=2_147_483_647)
     earned_points: int = Field(default=0, ge=0, le=100000)
     maximum_points: int = Field(default=0, ge=0, le=100000)
     error_message: str | None = Field(default=None, max_length=2000)

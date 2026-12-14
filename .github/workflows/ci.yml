@@ -7,15 +7,24 @@ on:
       - main
       - development
       - 'feature/**'
+      - 'sprint2/**'
   pull_request:
     branches:
       - development
       - main
 
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   frontend:
     name: Frontend Build
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     defaults:
       run:
         working-directory: Frontend
@@ -30,10 +39,13 @@ jobs:
       - run: npm run build
       - run: npm run lint
       - run: node --test tests/*.test.js
+      - name: Audit frontend dependencies
+        run: npm audit --audit-level=high
       
   backend-api-tests:
     name: Backend API Tests
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     services:
       postgres:
         image: postgres:17-alpine
@@ -64,17 +76,22 @@ jobs:
           python -m pip install -r requirements.txt
           python -m pip install pytest httpx
 
+      - name: Preload workspace lifecycle test image
+        run: docker pull python:3.12-alpine
+
       - name: Run API tests
         working-directory: Backend
         env:
           JWT_SECRET_KEY: ci-testing-only-secret
           TEST_DATABASE_URL: postgresql://postgres:ci-test-only@localhost:5432/talentforge_test
+          RUN_DOCKER_TESTS: "1"
         run: python -m pytest tests -v
 
 
   backend:
     name: Backend Validation
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -82,16 +99,62 @@ jobs:
           python-version: "3.12"
       - run: python -m pip install -r Backend/requirements.txt
       - run: python -m compileall -q Backend/app
+      - name: Verify deployment safeguards and workflow gates
+        run: python -B -m unittest discover -s deployment/tests -v
+      - name: Audit backend dependencies
+        run: |
+          python -m pip install pip-audit==2.10.1
+          pip-audit -r Backend/requirements.txt
+
+  execution-service-tests:
+    name: Execution Service Contract Tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install service and test dependencies
+        run: python -m pip install -r ExecutionService/requirements.txt httpx
+      - name: Compile execution service
+        run: python -m compileall -q ExecutionService
+      - name: Run execution service tests
+        run: python -B -m unittest discover -s ExecutionService/tests -v
+
+  execution-service-security:
+    name: Execution Service Security Checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install security scanners
+        run: python -m pip install bandit==1.9.4 pip-audit==2.10.1
+      - name: Scan service code
+        run: bandit -q -ll -r ExecutionService deployment -x ExecutionService/tests,deployment/tests -s B108
+      - name: Audit service dependencies
+        run: pip-audit -r ExecutionService/requirements.txt
+
 
   docker:
     name: Docker Compose Validation
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
       - name: Validate Compose configuration
         env:
           JWT_SECRET_KEY: ci-validation-only-not-for-production
+          EXECUTION_SERVICE_TOKEN: ci-validation-only-not-for-production
         run: docker compose -f compose.yaml config --quiet
+      - name: Validate workspace Compose configuration
+        env:
+          JWT_SECRET_KEY: ci-validation-only-not-for-production
+          EXECUTION_SERVICE_TOKEN: ci-validation-only-not-for-production
+        run: docker compose -f compose.yaml -f compose.workspaces.yaml config --quiet
       - name: Validate production configuration
         env:
           DATABASE_URL: postgresql://app:validation-only@db.example:5432/talentforge
@@ -99,4 +162,150 @@ jobs:
           CORS_ORIGINS: https://frontend.example
           FRONTEND_BASE_URL: https://frontend.example
         run: docker compose -f compose.production.yaml config --quiet
+      - name: Validate application-host release artifact overlay
+        env:
+          DATABASE_URL: postgresql://app:validation-only@db.example:5432/talentforge
+          JWT_SECRET_KEY: ci-validation-only-not-for-production
+          CORS_ORIGINS: https://frontend.example
+          FRONTEND_BASE_URL: https://frontend.example
+          BACKEND_IMAGE: registry.invalid/validation/backend@sha256:0000000000000000000000000000000000000000000000000000000000000000
+        run: docker compose -f compose.production.yaml -f compose.release.yaml config --quiet
+      - name: Validate disabled dedicated execution-host template
+        env:
+          # Parser fixtures only; these are not approved image digests or a host.
+          EXECUTION_CONTROLLER_IMAGE: registry.invalid/validation/controller@sha256:0000000000000000000000000000000000000000000000000000000000000000
+          EXECUTION_PYTHON_IMAGE: registry.invalid/validation/python@sha256:0000000000000000000000000000000000000000000000000000000000000000
+          EXECUTION_NODE_IMAGE: registry.invalid/validation/node@sha256:0000000000000000000000000000000000000000000000000000000000000000
+          EXECUTION_DOCKER_HOST: tcp://execution.invalid:2376
+          EXECUTION_DOCKER_CERT_DIRECTORY: /tmp/compose-validation-certificates
+          EXECUTION_SERVICE_TOKEN: ci-validation-only-not-for-production
+          EXECUTION_ENABLED: "false"
+          EXECUTION_HOST_VERIFIED: "false"
+        run: docker compose -f compose.execution-host.yaml config --quiet
+      - name: Build backend image
+        run: docker build --label "org.opencontainers.image.revision=$GITHUB_SHA" -t talentforge-backend:ci ./Backend
+      - name: Build frontend image
+        run: docker build --label "org.opencontainers.image.revision=$GITHUB_SHA" -t talentforge-frontend:ci ./Frontend
+      - name: Build execution controller image
+        run: docker build --label "org.opencontainers.image.revision=$GITHUB_SHA" -t talentforge-execution-controller:ci ./ExecutionService
+      - name: Validate configured reviewed runtime bases
+        if: vars.MEMBER4_PYTHON_BASE_IMAGE != '' && vars.MEMBER4_NODE_BASE_IMAGE != ''
+        env:
+          EXECUTION_PYTHON_IMAGE: ${{ vars.MEMBER4_PYTHON_BASE_IMAGE }}
+          EXECUTION_NODE_IMAGE: ${{ vars.MEMBER4_NODE_BASE_IMAGE }}
+        run: |
+          python3 - <<'PY'
+          from ExecutionService.runtime_policy import RuntimePolicy
+          policy = RuntimePolicy.from_environment()
+          for runtime in ("python-3.12", "node-22"):
+              policy.resolve(runtime)
+          PY
+          docker build --build-arg "BASE_IMAGE=$EXECUTION_PYTHON_IMAGE" -t talentforge-python-runtime:ci ./ExecutionService/runtime-images/python
+          docker build --build-arg "BASE_IMAGE=$EXECUTION_NODE_IMAGE" -t talentforge-node-runtime:ci ./ExecutionService/runtime-images/node
+      - name: Scan Python runtime image
+        id: scan-python-runtime
+        if: vars.MEMBER4_PYTHON_BASE_IMAGE != '' && vars.MEMBER4_NODE_BASE_IMAGE != ''
+        continue-on-error: true
+        uses: anchore/scan-action@11983a512817154c80a9db660c1a184be7513ed6 # v7.4.3
+        with:
+          image: talentforge-python-runtime:ci
+          fail-build: true
+          severity-cutoff: high
+          output-format: json
+          output-file: grype-python-runtime.json
+      - name: Scan Node runtime image
+        id: scan-node-runtime
+        if: vars.MEMBER4_PYTHON_BASE_IMAGE != '' && vars.MEMBER4_NODE_BASE_IMAGE != ''
+        continue-on-error: true
+        uses: anchore/scan-action@11983a512817154c80a9db660c1a184be7513ed6 # v7.4.3
+        with:
+          image: talentforge-node-runtime:ci
+          fail-build: true
+          severity-cutoff: high
+          output-format: json
+          output-file: grype-node-runtime.json
+      - name: Scan backend image
+        id: scan-backend
+        continue-on-error: true
+        uses: anchore/scan-action@11983a512817154c80a9db660c1a184be7513ed6 # v7.4.3
+        with:
+          image: talentforge-backend:ci
+          fail-build: true
+          severity-cutoff: high
+          output-format: json
+          output-file: grype-backend.json
+      - name: Scan frontend image
+        id: scan-frontend
+        continue-on-error: true
+        uses: anchore/scan-action@11983a512817154c80a9db660c1a184be7513ed6 # v7.4.3
+        with:
+          image: talentforge-frontend:ci
+          fail-build: true
+          severity-cutoff: high
+          output-format: json
+          output-file: grype-frontend.json
+      - name: Scan execution controller image
+        id: scan-execution-controller
+        continue-on-error: true
+        uses: anchore/scan-action@11983a512817154c80a9db660c1a184be7513ed6 # v7.4.3
+        with:
+          image: talentforge-execution-controller:ci
+          fail-build: true
+          severity-cutoff: high
+          output-format: json
+          output-file: grype-execution-controller.json
+      - name: Apply expiring PR 17 application-image CI risk review
+        id: application-risk-review
+        if: always() && (github.ref == 'refs/heads/sprint2/member4-devops' || github.ref == 'refs/pull/17/merge')
+        continue-on-error: true
+        env:
+          BACKEND_SCAN: ${{ steps.scan-backend.outcome }}
+          FRONTEND_SCAN: ${{ steps.scan-frontend.outcome }}
+          CONTROLLER_SCAN: ${{ steps.scan-execution-controller.outcome }}
+        run: python3 -B -m deployment.ci_image_risk
+      - name: Retain independent image scan evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: grype-image-reports
+          path: grype-*.json
+          retention-days: 14
+          if-no-files-found: warn
+      - name: Enforce image vulnerability gates
+        if: always()
+        env:
+          PYTHON_RUNTIME_SCAN: ${{ steps.scan-python-runtime.outcome }}
+          NODE_RUNTIME_SCAN: ${{ steps.scan-node-runtime.outcome }}
+          BACKEND_SCAN: ${{ steps.scan-backend.outcome }}
+          FRONTEND_SCAN: ${{ steps.scan-frontend.outcome }}
+          CONTROLLER_SCAN: ${{ steps.scan-execution-controller.outcome }}
+          APPLICATION_RISK_REVIEW: ${{ steps.application-risk-review.outcome }}
+          RUNTIME_SCANS_REQUIRED: ${{ vars.MEMBER4_PYTHON_BASE_IMAGE != '' && vars.MEMBER4_NODE_BASE_IMAGE != '' }}
+        run: |
+          failed=0
+          if [ "$APPLICATION_RISK_REVIEW" != "success" ] && [ "$APPLICATION_RISK_REVIEW" != "skipped" ]; then
+            echo "::error::Application image findings lack a valid, unexpired owner disposition"
+            failed=1
+          fi
+          for scan in "Python runtime:$PYTHON_RUNTIME_SCAN" "Node runtime:$NODE_RUNTIME_SCAN"; do
+            name="${scan%%:*}"
+            outcome="${scan#*:}"
+            if { [ "$RUNTIME_SCANS_REQUIRED" = "true" ] && [ "$outcome" != "success" ]; } ||
+               { [ "$RUNTIME_SCANS_REQUIRED" != "true" ] && [ "$outcome" != "skipped" ]; }; then
+              echo "::error::$name image scan failed (outcome: $outcome)"
+              failed=1
+            fi
+          done
+          for scan in "Backend:$BACKEND_SCAN" "Frontend:$FRONTEND_SCAN" "Execution controller:$CONTROLLER_SCAN"; do
+            name="${scan%%:*}"
+            outcome="${scan#*:}"
+            if { [ "$APPLICATION_RISK_REVIEW" = "success" ] && [ "$outcome" != "success" ] && [ "$outcome" != "failure" ]; } ||
+               { [ "$APPLICATION_RISK_REVIEW" != "success" ] && [ "$outcome" != "success" ]; }; then
+              echo "::error::$name image scan failed or did not run (outcome: $outcome)"
+              failed=1
+            fi
+          done
+          if [ "$failed" -ne 0 ]; then
+            exit 1
+          fi
 

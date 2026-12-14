@@ -1,0 +1,7 @@
+# Optional overlay for an operator-reviewed backend artifact on the APPLICATION
+# host, never the dedicated execution daemon. Supply a reviewed registry digest.
+# Use with compose.production.yaml and --no-build; it does not deploy itself.
+services:
+  backend:
+    image: ${BACKEND_IMAGE:?Set the reviewed backend repository@sha256 digest}
+    pull_policy: always

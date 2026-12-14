@@ -1,0 +1,101 @@
+name: Member 4 Dedicated Host Preflight
+
+on:
+  workflow_dispatch:
+    inputs:
+      acknowledge:
+        description: Read-only preflight against the provisioned dedicated execution daemon
+        type: boolean
+        required: true
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: member4-execution-host-preflight
+  cancel-in-progress: false
+
+jobs:
+  inspect-dedicated-host:
+    # Never runs on PRs or the shared Docker Desktop daemon. Provision this
+    # restricted runner and protected environment before setting the opt-in.
+    if: >-
+      inputs.acknowledge &&
+      vars.MEMBER4_EXECUTION_PREFLIGHT_ENABLED == 'true' &&
+      (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/development')
+    runs-on: [self-hosted, linux, x64, talentforge-execution-audit]
+    timeout-minutes: 10
+    environment: member4-execution-host
+    env:
+      EXECUTION_ENABLED: "false"
+      EXECUTION_HOST_VERIFIED: "false"
+      EXECUTION_DOCKER_HOST: ${{ vars.EXECUTION_DOCKER_HOST }}
+      EXECUTION_DOCKER_CERT_PATH: ${{ vars.EXECUTION_DOCKER_CERT_PATH }}
+      EXECUTION_PYTHON_IMAGE: ${{ vars.EXECUTION_PYTHON_IMAGE }}
+      EXECUTION_NODE_IMAGE: ${{ vars.EXECUTION_NODE_IMAGE }}
+      EXPECTED_DOCKER_ID: ${{ vars.MEMBER4_EXPECTED_DOCKER_ID }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Inspect explicit remote daemon and preloaded images without executing code
+        run: |
+          python3 - <<'PY'
+          import ipaddress
+          import json
+          import os
+          from pathlib import Path
+          import re
+          import stat
+          import subprocess
+          from urllib.parse import urlparse
+
+          from ExecutionService.runtime_policy import RuntimePolicy
+
+          host = os.environ["EXECUTION_DOCKER_HOST"]
+          if not re.fullmatch(r"tcp://[A-Za-z0-9.-]+:[1-9][0-9]{0,4}", host):
+              raise SystemExit("An explicit remote TLS daemon endpoint is required")
+          parsed = urlparse(host)
+          if parsed.port is None or parsed.port > 65535 or parsed.hostname == "localhost":
+              raise SystemExit("Invalid dedicated daemon endpoint")
+          try:
+              address = ipaddress.ip_address(parsed.hostname)
+          except ValueError:
+              address = None
+          if address is not None and (address.is_loopback or address.is_unspecified or address.is_link_local):
+              raise SystemExit("The shared or local daemon is forbidden")
+          certificate_dir = Path(os.environ["EXECUTION_DOCKER_CERT_PATH"])
+          certificates = [certificate_dir / name for name in ("ca.pem", "cert.pem", "key.pem")]
+          if not certificate_dir.is_absolute() or not all(path.is_file() for path in certificates):
+              raise SystemExit("Provision the read-only mTLS certificate directory on the restricted runner")
+          if stat.S_IMODE(certificates[2].stat().st_mode) & 0o077:
+              raise SystemExit("The client key must be readable only by its owner")
+          expected_id = os.environ["EXPECTED_DOCKER_ID"]
+          if not expected_id:
+              raise SystemExit("Configure the independently recorded dedicated Docker daemon ID")
+          command = ["docker", "--host", host, "--tlsverify", "--tlscacert", str(certificates[0]),
+                     "--tlscert", str(certificates[1]), "--tlskey", str(certificates[2])]
+
+          def inspect(*arguments):
+              result = subprocess.run(command + list(arguments), capture_output=True, check=False, timeout=20)
+              if result.returncode or len(result.stdout) > 1_000_000:
+                  raise SystemExit("Dedicated daemon inspection failed; no execution has been enabled")
+              return json.loads(result.stdout)
+
+          info = inspect("info", "--format", "{{json .}}")
+          if info.get("ID") != expected_id or info.get("OSType") != "linux" or str(info.get("CgroupVersion")) != "2":
+              raise SystemExit("Dedicated daemon identity, Linux, or cgroup v2 requirements did not match")
+          for feature in ("MemoryLimit", "SwapLimit", "PidsLimit", "CpuCfsQuota"):
+              if info.get(feature) is not True:
+                  raise SystemExit("Required Docker resource-control capability is unavailable")
+          policy = RuntimePolicy.from_environment()
+          for runtime_id in ("python-3.12", "node-22"):
+              runtime = policy.resolve(runtime_id)
+              images = inspect("image", "inspect", runtime.image)
+              if len(images) != 1 or images[0].get("Os") != "linux" or runtime.image not in images[0].get("RepoDigests", []):
+                  raise SystemExit("A reviewed runtime digest is not preloaded on the dedicated daemon")
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as output:
+              output.write("Read-only dedicated daemon preflight passed. No container was created, no candidate code ran, and execution remains disabled.\n")
+              output.write("Effective sandbox, staging, deadline, output, cancellation, restart and cleanup acceptance tests still require a separately approved dedicated-host run.\n")
+          PY

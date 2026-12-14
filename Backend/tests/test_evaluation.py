@@ -11,7 +11,7 @@ from app.evaluation_schemas import (
     TestCaseCreate as CaseCreateSchema,
     TestCaseUpdate as CaseUpdateSchema,
 )
-from app.evaluation_service import normalize_task_score, score_test_results
+from app.evaluation_service import normalize_comparison, normalize_task_score, score_test_results
 
 
 class EvaluationSchemaTests(unittest.TestCase):
@@ -79,6 +79,14 @@ class EvaluationSchemaTests(unittest.TestCase):
 
 
 class DeterministicScoringTests(unittest.TestCase):
+    def test_json_exact_preserves_json_types_recursively(self):
+        for rule in ("exact", "json_exact", "whitespace_normalized"):
+            for actual, expected in ((1, True), ([1], [True]), ({"a": False}, {"a": 0}), ("1", 1)):
+                self.assertFalse(normalize_comparison(actual, expected, rule))
+        self.assertTrue(normalize_comparison({"a": [1, None, True]}, {"a": [1.0, None, True]}, "json_exact"))
+        self.assertTrue(normalize_comparison(" a  b\n", "a b", "whitespace_normalized"))
+        self.assertFalse(normalize_comparison(" a  b\n", "a b", "exact"))
+
     def test_weighted_score_and_duplicate_protection(self):
         rows = [
             {"test_case_id": 1, "status": "passed", "earned_points": 20, "maximum_points": 20},

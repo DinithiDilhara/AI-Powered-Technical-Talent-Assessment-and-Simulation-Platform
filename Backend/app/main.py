@@ -14,9 +14,12 @@ from app.security import hash_password
 from app.database import get_connection
 from app.routers.auth import router as auth_router
 from app.dependencies import require_role
+from app.execution_body import ExecutionBodyLimit
+from app.execution_recovery import recovery_lifespan
 
 
-app = FastAPI(title="Technical Talent Assessment Platform")
+app = FastAPI(title="Technical Talent Assessment Platform", lifespan=recovery_lifespan)
+app.add_middleware(ExecutionBodyLimit)
 
 app.add_middleware(
     CORSMiddleware,

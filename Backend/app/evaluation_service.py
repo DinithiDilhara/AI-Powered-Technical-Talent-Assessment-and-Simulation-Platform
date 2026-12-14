@@ -9,13 +9,36 @@ def snapshot_hash(file_snapshot: list[dict]) -> str:
 
 
 def normalize_comparison(actual, expected, rule: str) -> bool:
-    if rule == "json_exact":
-        return actual == expected
+    if rule in {"exact", "json_exact"}:
+        # JSON booleans and numbers have different types, including in nested
+        # objects/arrays. JSON numeric values 1 and 1.0 remain equivalent.
+        pending = [(actual, expected)]
+        while pending:
+            left, right = pending.pop()
+            if isinstance(left, bool) or isinstance(right, bool):
+                if type(left) is not type(right) or left != right:
+                    return False
+            elif isinstance(left, (int, float)) and isinstance(right, (int, float)):
+                if left != right:
+                    return False
+            elif type(left) is not type(right):
+                return False
+            elif isinstance(left, list):
+                if len(left) != len(right):
+                    return False
+                pending.extend(zip(left, right))
+            elif isinstance(left, dict):
+                if left.keys() != right.keys():
+                    return False
+                pending.extend((value, right[key]) for key, value in left.items())
+            elif left != right:
+                return False
+        return True
     if rule == "whitespace_normalized":
         if isinstance(actual, str) and isinstance(expected, str):
             return " ".join(actual.strip().split()) == " ".join(expected.strip().split())
-        return actual == expected
-    return actual == expected
+        return normalize_comparison(actual, expected, "json_exact")
+    return normalize_comparison(actual, expected, "json_exact")
 
 
 def score_test_results(test_results: Iterable[dict]) -> dict:

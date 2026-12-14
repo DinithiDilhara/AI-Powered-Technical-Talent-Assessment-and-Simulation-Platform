@@ -269,14 +269,65 @@ CREATE TABLE IF NOT EXISTS coding_execution_runs (
     source_snapshot_hash CHAR(64) NOT NULL,
     source_snapshot JSONB NOT NULL,
     test_summary JSONB NOT NULL DEFAULT '{}'::jsonb,
+    candidate_stdout TEXT NOT NULL DEFAULT '',
+    candidate_stderr TEXT NOT NULL DEFAULT '',
     result_version VARCHAR(50) NOT NULL DEFAULT 'evaluation-result-v1',
     created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
     CHECK (length(stdout) <= 100000),
-    CHECK (length(stderr) <= 100000)
+    CHECK (length(stderr) <= 100000),
+    CHECK (length(candidate_stdout) <= 100000),
+    CHECK (length(candidate_stderr) <= 100000)
 );
 
 CREATE INDEX IF NOT EXISTS idx_coding_runs_submission_task
     ON coding_execution_runs(submission_id, task_id, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS coding_execution_receipts (
+    request_id UUID PRIMARY KEY,
+    workspace_id UUID NOT NULL REFERENCES workspace_sessions(id) ON DELETE RESTRICT,
+    submission_id INTEGER NOT NULL REFERENCES submissions(id) ON DELETE RESTRICT,
+    task_id INTEGER NOT NULL REFERENCES assessment_tasks(id) ON DELETE RESTRICT,
+    purpose VARCHAR(30) NOT NULL
+        CHECK (purpose IN ('preview', 'task_submission')),
+    source_snapshot_hash CHAR(64) NOT NULL,
+    request_fingerprint CHAR(64) NOT NULL,
+    manifest_fingerprint CHAR(64) NOT NULL,
+    test_manifest_version UUID NOT NULL,
+    accepted_at TIMESTAMPTZ NOT NULL,
+    deadline_at TIMESTAMPTZ NOT NULL,
+    request_payload JSONB NOT NULL,
+    grading_snapshot JSONB NOT NULL,
+    state VARCHAR(20) NOT NULL DEFAULT 'pending'
+        CHECK (state IN ('pending', 'cancelling', 'completed', 'cancelled', 'failed')),
+    created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    CHECK (deadline_at > accepted_at)
+);
+
+CREATE INDEX IF NOT EXISTS idx_coding_execution_receipts_workspace
+    ON coding_execution_receipts(workspace_id, created_at DESC);
+
+-- Existing receipts cannot be reconstructed from current employer settings.
+-- Keep legacy rows nullable; replay rejects them explicitly instead of guessing.
+ALTER TABLE coding_execution_receipts
+    ADD COLUMN IF NOT EXISTS request_payload JSONB,
+    ADD COLUMN IF NOT EXISTS grading_snapshot JSONB;
+
+ALTER TABLE coding_execution_runs
+    DROP CONSTRAINT IF EXISTS coding_execution_runs_status_check;
+
+ALTER TABLE coding_execution_runs
+    ADD CONSTRAINT coding_execution_runs_status_check CHECK (status IN (
+        'completed', 'failed', 'timeout', 'cancelled', 'compilation_error',
+        'runtime_error', 'rejected', 'unavailable'
+    ));
+
+ALTER TABLE coding_execution_runs
+    ADD COLUMN IF NOT EXISTS candidate_test_summary JSONB NOT NULL DEFAULT '{}'::jsonb;
+
+ALTER TABLE coding_execution_runs
+    ADD COLUMN IF NOT EXISTS candidate_stdout TEXT NOT NULL DEFAULT '',
+    ADD COLUMN IF NOT EXISTS candidate_stderr TEXT NOT NULL DEFAULT '';
 
 CREATE TABLE IF NOT EXISTS coding_test_results (
     id BIGSERIAL PRIMARY KEY,
