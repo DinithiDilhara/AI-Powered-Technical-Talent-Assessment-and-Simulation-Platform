@@ -1,5 +1,10 @@
 # Sprint 2 Member 4 — final team integration and PR evidence
 
+For the current submission, demo checklist, viva answers and verified 12/12 CI
+result at `a4e1af4`, see [the Sprint 2 handover](MEMBER4_SPRINT2_HANDOVER.md).
+The dated review tables below retain earlier evidence; later CI-only acceptance
+does not approve runtime images, live execution or deployment.
+
 Reviewed on 2026-12-14 (Asia/Colombo). Target: `development`; source:
 `sprint2/member4-devops`. The fetched development commit was `1b4fbc6` and is an
 ancestor of this branch. A merge simulation completed without conflicts.
