@@ -3,10 +3,11 @@
 ## Execution worker status
 
 The private v2 contract and a Docker-backed worker now exist in the existing
-ExecutionService. The worker stages validated source in-memory as a tar archive,
+ExecutionService. The worker starts a trusted keeper and stages validated source through a fixed helper
+inside the running workspace tmpfs,
 creates a fresh container per test case, uses only digest-bound Python 3.12 or
 Node 22 runtimes, captures bounded streams, enforces per-case and overall
-deadlines, supports cancellation, checks ownership labels before cleanup, and
+deadlines independently of the controller, supports preview cancellation, checks ownership labels before cleanup, and
 recovers owned containers and interrupted job records after restart.
 
 The worker's execution gate is disabled by default. The current Compose
@@ -65,8 +66,8 @@ non-finite values, malformed Unicode, excessive depth/complexity, unsupported
 content encodings, extra fields, invalid types, and oversized bodies. It validates
 all source paths/tree collisions, UTF-8 byte limits, entrypoint membership and
 extension, runtime/language pairing, identity, deadline budget, purpose, and test
-input framing. A future HTTP reader must also enforce the byte ceiling while
-receiving the body, before retaining an oversized request in memory.
+input framing. Both HTTP boundaries enforce streaming byte ceilings before JSON parsing;
+the backend also rejects unsafe paths, malformed Unicode and tree collisions.
 
 Files and test inputs are immutable tuples of frozen models. Canonical source
 hashing sorts paths and preserves file content exactly. `fingerprint()` includes
@@ -77,8 +78,8 @@ Parsing is not admission or authorization. The gated HTTP handler enforces the
 body byte ceiling while streaming, then calls `validate_admission()` with a
 trusted clock, route workspace ID, and persisted workspace state/deadline. It
 resolves approved digest bindings and requires the explicit execution-host gate
-before any worker effect. Backend task/run ownership and receipt integration
-remain an upstream contract responsibility.
+before any worker effect. The backend now verifies ownership and assessment admission, freezes private
+request/grading snapshots in PostgreSQL and commits before controller HTTP calls.
 
 `parse_run_observation()` validates PRIVATE process evidence, not scores. Call
 `validate_for(request)` before accepting it. Expected outputs, pass/points fields,
@@ -103,7 +104,7 @@ backend test dependencies installed in the ignored `.venv`:
 ExecutionService unit tests include mocked worker success for both logical
 runtimes, invalid source, hard deadlines, output flooding, runtime errors,
 cancellation, cleanup failure, durable idempotency, restart recovery, source
-archive contents, container ownership, and generated container restrictions.
+staging order, container ownership, and generated container restrictions.
 The Docker CLI and process launches are mocked; tests never start Docker or run
 candidate source. Existing regression tests remain in `Backend/tests`. Use a
 disposable test database for PostgreSQL checks; never point them at application
@@ -124,29 +125,34 @@ The GitHub workflow includes:
 - Compose validation and local image builds for the existing backend, frontend,
   and workspace controller.
 
-The runtime images, image publishing, and deployment automation are deliberately
-not enabled: there are no reviewed runtime image digests, registry credentials,
-or verified dedicated execution host in this checkout. CI builds are not
-production artifacts.
+Runtime Dockerfile recipes and manual default-dry-run publishing configuration
+are provided. Reviewed base/output digests, registry credentials and the dedicated
+host are still absent. CI builds are not deployed artifacts. See
+[`MEMBER4_DEPLOYMENT.md`](../docs/MEMBER4_DEPLOYMENT.md) for operator inputs,
+restricted-runner preflight and guarded acceptance configuration.
 
-### Coordination before the execution phase
+### Integration and remaining coordination
 
-- Member 1: commit stable run identities/snapshots before dispatch, provide
-  ownership/receipt/deadline context, and release DB locks before HTTP calls.
-- Member 2: support pending run envelopes, stable retry keys, cancellation,
-  server drafts, and task receipts; HTTP abort is not cancellation.
-- Member 3: normalize existing image-like runtime values to logical IDs; agree
-  canonical path-sorted source hashing (the current backend helper retains file
-  order), frozen test bundles and private observations, and preserve honest
-  elapsed durations in the v2 public projection. The current backend sends none
-  of the required v2 manifest/deadline fields and expects a synchronous result;
-  it cannot be connected to v2 implicitly.
-- The backend's current workspace submission route marks the whole assessment
-  submission as `submitted`. Do not connect task-level execution to that route
-  until the owner agrees the task-versus-assessment completion contract.
-- Member 4: prepare approved runtime images and complete dedicated-host
-  acceptance before enabling the worker. Validate task-level API/result
-  compatibility before connecting the current backend.
+- Backend run/submit retain synchronous compatibility. `?wait=false` opts into
+  durable pending envelopes, polling and result ingestion. A configured backend
+  reconciler finishes grading even after a candidate closes the browser.
+- Stable UUIDs bind frozen source, settings, inputs and deadlines. Employer edits
+  cannot change admitted grading. Retries retrieve the same run. Unknown records
+  never cause automatic execution: they remain pending until their deadline and
+  explicit controller confirmation of owned-resource cleanup.
+- Member 2's HTTP workspace creates retry IDs, polls, resumes and cancels previews.
+  HTTP abort alone does not cancel execution. Pending metadata is retained while
+  mounted; browser reload/draft restoration remains a Member 2 persistence handoff.
+- Member 3 comparators grade private observations in the backend. Preview receives
+  only public cases. Candidate APIs exclude hidden evidence and aggregates.
+  `test_and_review` retains `ai_pending` and deterministic evidence for Member 3.
+- Task submit returns `task_submitted` and leaves the assessment `in_progress`.
+  Only the existing assessment submit API finalizes it. Accepted grading survives
+  workspace expiry; candidate cancellation of accepted grading is rejected.
+- Members 1/3 must review the additive schema and candidate API projections.
+  Member 2 must verify the real invitation/task route with the API flag.
+- Member 4 must review image provenance and validate the dedicated host. Mocked
+  Docker options do not prove effective kernel enforcement.
 
 Before untrusted workloads are enabled, deploy the EXISTING ExecutionService
 onto a dedicated Linux execution VM/host and separate Docker daemon. Verify
@@ -154,6 +160,12 @@ private authenticated TLS, effective resource/security restrictions, image
 digests, no application/database assets on that daemon, no candidate socket or
 secrets, and outage/deadline/cleanup behavior. A flag asserting isolation is not
 verification. Keep the execution endpoint unavailable until that gate is met.
-The checked-out Compose configuration instead mounts the local daemon socket
+The development workspace Compose configuration mounts the local daemon socket
 into the workspace controller, so it is not an acceptable candidate-execution
 host boundary.
+
+The separate disabled `compose.execution-host.yaml` uses explicit remote mTLS,
+private controller state and no mounted socket. Neither configuration authorizes
+public untrusted execution. The CLI must support Docker's `seccomp=builtin`
+option; an unsupported option must fail closed. Validate effective restrictions
+and keeper termination on the dedicated Linux host before enabling it.

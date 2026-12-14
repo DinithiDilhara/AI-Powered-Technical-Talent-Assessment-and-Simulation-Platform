@@ -13,5 +13,8 @@ services:
       DB_CONNECT_TIMEOUT: "10"
       CORS_ORIGINS: ${CORS_ORIGINS:?Set exact HTTPS frontend origins}
       FRONTEND_BASE_URL: ${FRONTEND_BASE_URL:?Set the HTTPS frontend URL}
+      # Optional private controller integration. Empty values leave it unavailable.
+      EXECUTION_SERVICE_URL: ${EXECUTION_SERVICE_URL:-}
+      EXECUTION_SERVICE_TOKEN: ${EXECUTION_SERVICE_TOKEN:-}
     ports:
       - "127.0.0.1:8000:8000"

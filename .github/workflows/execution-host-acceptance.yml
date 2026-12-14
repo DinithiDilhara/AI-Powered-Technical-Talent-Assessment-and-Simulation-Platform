@@ -1,0 +1,78 @@
+name: Member 4 Dedicated Host Acceptance
+
+on:
+  workflow_dispatch:
+    inputs:
+      approve_execution:
+        description: Execute controlled fixtures ONLY on the independently approved disposable dedicated daemon
+        type: boolean
+        required: true
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: member4-dedicated-host-acceptance
+  cancel-in-progress: false
+
+jobs:
+  controlled-execution-acceptance:
+    # Administrators must separately provision this restricted runner group and
+    # protected environment. Never allow PR workflows onto this runner.
+    if: >-
+      inputs.approve_execution &&
+      vars.MEMBER4_EXECUTION_ACCEPTANCE_ENABLED == 'true' &&
+      (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/development')
+    runs-on:
+      group: talentforge-execution-acceptance
+      labels: [self-hosted, linux, x64, talentforge-execution-acceptance]
+    environment: member4-execution-acceptance
+    timeout-minutes: 10
+    env:
+      RUN_DEDICATED_EXECUTION_TESTS: "1"
+      EXECUTION_ACCEPTANCE_APPROVED: ${{ vars.MEMBER4_EXECUTION_ACCEPTANCE_APPROVED }}
+      EXECUTION_ENABLED: "true"
+      EXECUTION_HOST_VERIFIED: ${{ vars.EXECUTION_HOST_VERIFIED }}
+      EXECUTION_DOCKER_HOST: ${{ vars.EXECUTION_DOCKER_HOST }}
+      EXECUTION_DOCKER_CERT_PATH: ${{ vars.EXECUTION_DOCKER_CERT_PATH }}
+      EXECUTION_PYTHON_IMAGE: ${{ vars.EXECUTION_PYTHON_IMAGE }}
+      EXECUTION_NODE_IMAGE: ${{ vars.EXECUTION_NODE_IMAGE }}
+      EXPECTED_DOCKER_ID: ${{ vars.MEMBER4_EXPECTED_DOCKER_ID }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Check separate protected-environment approval and runner prerequisites
+        run: |
+          test "$EXECUTION_ACCEPTANCE_APPROVED" = true
+          test "$EXECUTION_HOST_VERIFIED" = true
+          test -n "$EXPECTED_DOCKER_ID"
+          test -n "$EXECUTION_DOCKER_CERT_PATH"
+          test -r "$EXECUTION_DOCKER_CERT_PATH/ca.pem"
+          test -r "$EXECUTION_DOCKER_CERT_PATH/cert.pem"
+          test -r "$EXECUTION_DOCKER_CERT_PATH/key.pem"
+          python3 - <<'PY'
+          import os
+          from pathlib import Path
+          import stat
+          import sys
+          if sys.version_info[:2] != (3, 12) or sys.platform != "linux":
+              raise SystemExit("Preprovision Python 3.12 on the restricted Linux runner")
+          directory = Path(os.environ["EXECUTION_DOCKER_CERT_PATH"])
+          if not directory.is_absolute() or stat.S_IMODE((directory / "key.pem").stat().st_mode) & 0o077:
+              raise SystemExit("Use an absolute protected certificate directory and owner-only client key")
+          # These dependencies must be preprovisioned from the reviewed service
+          # requirements. This workflow never downloads images or packages.
+          import pydantic
+          PY
+      - name: Run guarded dedicated-host acceptance with controlled fixtures
+        run: python3 -B -m unittest ExecutionService.tests.test_dedicated_host.DedicatedHostAcceptanceTests -v
+      - name: Record limits of acceptance evidence
+        if: success()
+        run: |
+          cat >> "$GITHUB_STEP_SUMMARY" <<'TEXT'
+          Controlled dedicated-host execution acceptance passed for this commit and the configured daemon/runtime digests. No images were pulled, built, published or deployed. This test job does not enable the application execution endpoint.
+
+          Retain the reviewed daemon identity, image provenance, host isolation, effective-control, outage/restart, API ownership and hidden-output evidence separately. Passing this suite alone does not authorize public untrusted execution.
+          TEXT

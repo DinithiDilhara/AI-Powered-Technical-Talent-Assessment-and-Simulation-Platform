@@ -1,0 +1,141 @@
+name: Member 4 Manual Image Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      component:
+        description: Service or reviewed runtime image to prepare (public execution remains disabled)
+        type: choice
+        required: true
+        options:
+          - backend
+          - execution-controller
+          - python-runtime
+          - node-runtime
+      publish:
+        description: Publish after environment approval and successful CI at this exact commit
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: member4-image-release-${{ github.ref }}-${{ inputs.component }}
+  cancel-in-progress: false
+
+jobs:
+  prepare-image:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    # Configure required reviewers and approved branches before enabling publishing.
+    environment: member4-image-publish
+    env:
+      COMPONENT: ${{ inputs.component }}
+      PUBLISH: ${{ inputs.publish }}
+      PUBLISH_ENABLED: ${{ vars.MEMBER4_PUBLISH_ENABLED }}
+      IMAGE_REGISTRY: ${{ vars.MEMBER4_IMAGE_REGISTRY }}
+      IMAGE_NAMESPACE: ${{ vars.MEMBER4_IMAGE_NAMESPACE }}
+      PYTHON_BASE_IMAGE: ${{ vars.MEMBER4_PYTHON_BASE_IMAGE }}
+      NODE_BASE_IMAGE: ${{ vars.MEMBER4_NODE_BASE_IMAGE }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Validate configuration and release authorization
+        id: config
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python - <<'PY'
+          import json
+          import os
+          import re
+          import urllib.parse
+          import urllib.request
+
+          component = os.environ["COMPONENT"]
+          contexts = {
+              "backend": "./Backend", "execution-controller": "./ExecutionService",
+              "python-runtime": "./ExecutionService/runtime-images/python",
+              "node-runtime": "./ExecutionService/runtime-images/node",
+          }
+          if component not in contexts:
+              raise SystemExit("Unsupported component")
+          tag = f"talentforge-{component}:release-check"
+          base_image = ""
+          if component in {"python-runtime", "node-runtime"}:
+              from ExecutionService.runtime_policy import RuntimePolicy
+              runtime_id, variable = {
+                  "python-runtime": ("python-3.12", "PYTHON_BASE_IMAGE"),
+                  "node-runtime": ("node-22", "NODE_BASE_IMAGE"),
+              }[component]
+              base_image = RuntimePolicy({runtime_id: os.environ[variable]}).resolve(runtime_id).image
+          if os.environ["PUBLISH"] == "true":
+              if os.environ["PUBLISH_ENABLED"] != "true":
+                  raise SystemExit("Publishing is disabled; configure the protected environment first")
+              if os.environ["GITHUB_REF"] not in {"refs/heads/main", "refs/heads/development"}:
+                  raise SystemExit("Publishing requires an approved main or development branch")
+              registry = os.environ["IMAGE_REGISTRY"]
+              namespace = os.environ["IMAGE_NAMESPACE"]
+              if not re.fullmatch(r"[a-z0-9]+(?:[.-][a-z0-9]+)+(?:\:[1-9][0-9]{0,4})?", registry):
+                  raise SystemExit("Configure a fully qualified image registry hostname")
+              if not re.fullmatch(r"[a-z0-9]+(?:[._-][a-z0-9]+)*(?:/[a-z0-9]+(?:[._-][a-z0-9]+)*)*", namespace):
+                  raise SystemExit("Configure a lowercase registry namespace")
+              query = urllib.parse.urlencode({"head_sha": os.environ["GITHUB_SHA"], "status": "completed", "per_page": 100})
+              url = f"https://api.github.com/repos/{os.environ['GITHUB_REPOSITORY']}/actions/workflows/ci.yml/runs?{query}"
+              request = urllib.request.Request(url, headers={
+                  "Authorization": f"Bearer {os.environ['GH_TOKEN']}",
+                  "Accept": "application/vnd.github+json",
+              })
+              with urllib.request.urlopen(request, timeout=20) as response:
+                  runs = json.load(response).get("workflow_runs", [])
+              successful = any(run.get("head_sha") == os.environ["GITHUB_SHA"] and run.get("conclusion") == "success" for run in runs)
+              if not successful:
+                  raise SystemExit("Successful TalentForge CI is required for this exact commit")
+              tag = f"{registry}/{namespace}/talentforge-{component}:sha-{os.environ['GITHUB_SHA']}"
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
+              output.write(f"tag={tag}\ncontext={contexts[component]}\nbase_image={base_image}\n")
+          PY
+      - name: Build existing service image
+        env:
+          IMAGE_TAG: ${{ steps.config.outputs.tag }}
+          BUILD_CONTEXT: ${{ steps.config.outputs.context }}
+          BASE_IMAGE: ${{ steps.config.outputs.base_image }}
+        run: |
+          if [ -n "$BASE_IMAGE" ]; then
+            docker build --build-arg "BASE_IMAGE=$BASE_IMAGE" --label "org.opencontainers.image.revision=$GITHUB_SHA" --tag "$IMAGE_TAG" "$BUILD_CONTEXT"
+          else
+            docker build --label "org.opencontainers.image.revision=$GITHUB_SHA" --tag "$IMAGE_TAG" "$BUILD_CONTEXT"
+          fi
+      - name: Scan release image before publishing
+        uses: anchore/scan-action@11983a512817154c80a9db660c1a184be7513ed6 # v7.4.3
+        with:
+          image: ${{ steps.config.outputs.tag }}
+          fail-build: true
+          severity-cutoff: high
+          output-format: table
+      - name: Authenticate to configured registry
+        id: login
+        if: inputs.publish
+        env:
+          REGISTRY_USERNAME: ${{ secrets.MEMBER4_REGISTRY_USERNAME }}
+          REGISTRY_PASSWORD: ${{ secrets.MEMBER4_REGISTRY_PASSWORD }}
+        run: |
+          test -n "$REGISTRY_USERNAME" && test -n "$REGISTRY_PASSWORD"
+          printf '%s' "$REGISTRY_PASSWORD" | docker login "$IMAGE_REGISTRY" --username "$REGISTRY_USERNAME" --password-stdin
+      - name: Publish immutable commit tag
+        if: inputs.publish
+        env:
+          IMAGE_TAG: ${{ steps.config.outputs.tag }}
+        run: |
+          docker push "$IMAGE_TAG"
+          docker image inspect "$IMAGE_TAG" --format '{{json .RepoDigests}}' >> "$GITHUB_STEP_SUMMARY"
+      - name: Remove registry session
+        if: always() && inputs.publish && steps.login.outcome == 'success'
+        run: docker logout "$IMAGE_REGISTRY"
+      - name: Record dry-run status
+        if: ${{ !inputs.publish }}
+        run: printf '%s\n' 'Image built and scanned locally; no image was pushed or deployed.' >> "$GITHUB_STEP_SUMMARY"
