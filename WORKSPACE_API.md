@@ -114,12 +114,53 @@ The adapter sends the configured Bearer token and does not follow redirects.
 The service owns image selection, isolation, resource limits, and TTL cleanup.
 Candidate source is never executed on the backend host.
 
-Member 3 implements `/workspaces/{uuid}/run`, `/workspaces/{uuid}/submit`, and
-`/workspaces/{uuid}/runs/{uuid}` at the backend boundary. These routes validate
-ownership and persist evaluation evidence. Actual candidate code execution
-requires the Member 4 execution endpoint `POST /workspaces/{uuid}/execute`.
-Until that endpoint exists, run/submit fail safely with `501` and never return
-simulated success in live mode.
+The backend exposes `/workspaces/{uuid}/run`, `/workspaces/{uuid}/submit`,
+`/workspaces/{uuid}/runs/{run_id}`, and `DELETE /workspaces/{uuid}/runs/{run_id}`.
+Every execution and cancellation first verifies workspace ownership. Run is a
+public-test preview; task submit evaluates the task's active public and hidden
+cases, but leaves the parent assessment submission `in_progress`. The existing
+`POST /submissions/{submission_id}/submit` endpoint remains the assessment-wide
+finalization operation.
+
+Existing synchronous calls remain supported. The UI uses `POST .../run?wait=false`
+and `POST .../submit?wait=false`. A pending run returns HTTP 202 with `run_id`,
+`workspace_id`, `task_id`, `status` (`queued`, `running`, `cancelling`) and empty
+`test_results`/streams. Submit wraps the run in its `task_submitted` receipt.
+Poll `GET .../runs/{run_id}` for the same pending or final shape. Candidate DELETE
+is for previews; accepted task grading cannot be cancelled. Unknown cancellation
+remains `cancelling` until termination/cleanup is confirmed.
+
+The run/submit body accepts an optional `requestId` UUID. Callers should reuse
+the same value on retries; the backend durably binds it to the workspace,
+source snapshot, task test manifest, runtime settings, and deadline. Reusing an
+ID with changed inputs is rejected. The backend persists the private request
+receipt before calling the execution service and persists validated output
+before marking the receipt complete.
+
+Frozen request and grading snapshots survive employer edits and backend restart.
+The configured backend reconciler ingests results independently of browser polling.
+Missing controller metadata never triggers redispatch: it remains pending until
+the frozen deadline has elapsed and the controller explicitly confirms cleanup.
+Public stdout and stderr are each limited to 65,536 UTF-8 bytes. Hidden streams,
+test IDs, timings, points and aggregates stay private. Infrastructure errors do
+not create grading evidence. Workspaces now expose frozen Member 3 starter files.
+
+The backend maps stored task configurations to the approved logical runtimes
+`python-3.12` and `node-22`; mutable image tags are never sent as image
+references. Only public test results, outputs, points, and aggregates are
+returned to candidates. Hidden-case inputs and outputs are not returned by the
+workspace APIs.
+
+The execution worker and backend live-execution gate remain disabled by
+default. `EXECUTION_SERVICE_URL` and a service token are not sufficient to
+enable execution: a dedicated execution host, approved digest-pinned images,
+and verified isolation controls are still required. Until then, live run/submit
+fail safely and no candidate source is executed on the backend host or shared
+application Docker daemon.
+
+`Backend/database/schema.sql` adds the durable execution-receipt table,
+candidate-only summary, and cancelled-run status. Apply this additive schema
+change to an existing database before deploying the backend update.
 
 ## Tests
 
@@ -144,7 +185,10 @@ and Docker engine. It checks creation, resume without duplication, resource
 settings, heartbeat/status, termination, autonomous container expiry, and cleanup.
 It creates an isolated database schema and removes its own containers afterward.
 
-Verified locally on December 13, 2026: 117 regular/integration tests passed, followed
+Historical verification recorded before this recovery, December 13, 2026:
+117 regular/integration tests passed, followed
 by the real Docker lifecycle test against Docker Engine 29.8.1 (Linux containers).
-The local backend and execution service were restarted and both health checks
-passed. Local service credentials are in ignored `.env` files, not Git.
+That record concerns workspace keepers, not Python/Node candidate execution.
+Current recovery verification and blockers are in
+`docs/MEMBER4_IMPLEMENTATION_STATUS.md`. No current live candidate acceptance is
+claimed from the historical lifecycle record.

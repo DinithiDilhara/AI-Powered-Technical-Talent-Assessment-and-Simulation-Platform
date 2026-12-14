@@ -14,6 +14,7 @@ from app.evaluation_schemas import (
 )
 from app.schemas import AssessmentTaskCreate
 from app.execution_service import get_execution_service
+from app.evaluation_service import normalize_task_score, score_test_results
 
 
 router = APIRouter(tags=["Evaluation"])
@@ -352,13 +353,21 @@ def get_candidate_coding_task(task_id: int, user=Depends(candidate_user)):
         with connection.cursor(row_factory=dict_row) as cursor:
             cursor.execute(
                 """SELECT t.*, c.programming_language, c.runtime, c.entry_point,
-                          c.time_limit_seconds, c.memory_limit_mb, c.maximum_score,
+                          c.time_limit_seconds AS execution_time_limit_seconds,
+                          c.memory_limit_mb, c.maximum_score AS evaluation_maximum_score,
                           c.rubric_version
                    FROM assessment_tasks t
                    JOIN assessments a ON a.id = t.assessment_id
                    LEFT JOIN coding_task_evaluation_configs c ON c.task_id = t.id
-                   WHERE t.id = %s AND t.task_type = 'coding' AND a.status = 'published'""",
-                (task_id,),
+                   WHERE t.id = %s AND t.task_type = 'coding' AND a.status = 'published'
+                     AND EXISTS (
+                       SELECT 1 FROM assessment_invitations i
+                       JOIN candidates candidate ON candidate.id = i.candidate_id
+                       WHERE i.assessment_id = t.assessment_id AND candidate.user_id = %s
+                         AND i.accepted_at IS NOT NULL AND i.revoked_at IS NULL
+                         AND i.expires_at > CURRENT_TIMESTAMP
+                     )""",
+                (task_id, user["id"]),
             )
             task = cursor.fetchone()
             if task is None:
@@ -393,10 +402,9 @@ def get_candidate_coding_task(task_id: int, user=Depends(candidate_user)):
                 "programming_language": task["programming_language"],
                 "runtime": task["runtime"],
                 "entry_point": task["entry_point"],
-                "time_limit_seconds": task["time_limit_seconds"]
-                    if task["time_limit_seconds"] is not None else task["time_limit_seconds"],
+                "time_limit_seconds": task["execution_time_limit_seconds"],
                 "memory_limit_mb": task["memory_limit_mb"],
-                "maximum_score": task["maximum_score"],
+                "maximum_score": task["evaluation_maximum_score"],
                 "rubric_version": task["rubric_version"],
             },
             "public_test_cases": public_tests,
@@ -419,17 +427,61 @@ def get_candidate_evaluation_summary(
     try:
         with connection.cursor(row_factory=dict_row) as cursor:
             cursor.execute(
-                """SELECT e.* FROM coding_evaluations e
+                """SELECT e.task_id, e.evaluation_status, e.rubric_version,
+                          e.evaluated_at, t.maximum_score,
+                          tr.test_case_id, tr.status, tr.earned_points, tr.maximum_points
+                   FROM coding_evaluations e
                    JOIN submissions s ON s.id = e.submission_id
                    JOIN candidates c ON c.id = s.candidate_id
+                   JOIN assessment_tasks t ON t.id = e.task_id
+                   LEFT JOIN LATERAL (
+                       SELECT evidence.execution_run_id AS id
+                       FROM coding_evaluation_evidence evidence
+                       WHERE evidence.submission_id = e.submission_id
+                         AND evidence.task_id = e.task_id
+                       ORDER BY evidence.created_at DESC, evidence.execution_run_id DESC
+                       LIMIT 1
+                   ) latest_run ON TRUE
+                   LEFT JOIN coding_test_results tr
+                     ON tr.run_id = latest_run.id AND tr.visibility = 'public'
                    WHERE e.submission_id = %s AND c.user_id = %s
-                   ORDER BY e.task_id""",
+                   ORDER BY e.task_id, tr.test_case_id""",
                 (submission_id, user["id"]),
             )
             rows = cursor.fetchall()
+        grouped = {}
+        for row in rows:
+            evaluation = grouped.setdefault(row["task_id"], {
+                "task_id": row["task_id"],
+                "evaluation_status": row["evaluation_status"],
+                "rubric_version": row["rubric_version"],
+                "evaluated_at": row["evaluated_at"],
+                "maximum_score": row["maximum_score"],
+                "public_test_results": [],
+            })
+            if row["test_case_id"] is not None:
+                evaluation["public_test_results"].append({
+                    "test_case_id": row["test_case_id"],
+                    "status": row["status"],
+                    "earned_points": row["earned_points"],
+                    "maximum_points": row["maximum_points"],
+                })
+        evaluations = []
+        for evaluation in grouped.values():
+            public_summary = score_test_results(evaluation.pop("public_test_results"))
+            maximum_score = evaluation.pop("maximum_score")
+            evaluations.append({
+                **evaluation,
+                "public_test_summary": public_summary,
+                "public_deterministic_score": normalize_task_score(
+                    public_summary["earned_points"],
+                    public_summary["maximum_points"],
+                    maximum_score,
+                ),
+            })
         return {
             "submission_id": submission_id,
-            "evaluations": rows,
+            "evaluations": evaluations,
         }
     except Exception:
         raise HTTPException(500, "Could not retrieve evaluation summary")
