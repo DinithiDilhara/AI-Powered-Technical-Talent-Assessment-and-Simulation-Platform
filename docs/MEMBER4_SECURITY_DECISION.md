@@ -1,9 +1,70 @@
 # Member 4 image security decision record
 
-Reviewed: 2026-12-15. Status: **BLOCKED, pending security-owner decision**.
-This record is evidence, not an exception, VEX statement or permission to deploy.
-No ignore rules, severity-source changes, threshold reductions or approved risk
-acceptance have been applied. All High/Critical gates remain blocking.
+Reviewed: 2026-12-15. Status: **TEMPORARY PR-ONLY CI ACCEPTANCE;
+PRODUCTION/RUNTIME/PUBLISHING/DEPLOYMENT BLOCKED**.
+The requester subsequently identified themselves as the Member 4 security owner
+and explicitly authorized evidence-based narrow risk decisions. The decision
+below implements that instruction; no external approval or GitHub review is
+invented. No Grype ignore rules, VEX, severity-source or threshold change is used.
+Unaccepted High/Critical matches remain blocking.
+
+## Owner decision TF-PR17-CI-2026-12-15
+
+- Authority: project requester, self-identified Member 4 security owner, current
+  explicit task authorization to assess applicability and implement justified
+  narrow exceptions. This is recorded authorization, not a submitted PR review.
+- Issued: `2026-12-14T19:25:09Z` (December 15 in Asia/Colombo).
+- Hard UTC expiry: **`2026-12-18T00:00:00Z`**; no automatic renewal.
+- Scope: only the existing TalentForge CI application-image build checks for
+  PR #17 and `sprint2/member4-devops`; not production operation, other branches,
+  release publishing/deployment, runtime-image scans or candidate execution.
+- Policy: [repository exception policy](SECURITY_EXCEPTION_POLICY.md) and the
+  exact machine-readable decision in `.github/security/pr17-ci-acceptance.json`.
+
+| Finding | Decision and evidence | Residual risk / conditions |
+| --- | --- | --- |
+| CVE-2026-119586, sqlite-libs 3.54.1-r0 | Conditional CI acceptance for backend/controller. Vendor identifies CLI recovery-pipeline behavior, not the core library. Installed sqlite CLI package and executable must both be absent. | Do not infer all SQLite use is safe. No untrusted recovery pipeline; private controller state; source/base/package inputs frozen. Runtime images excluded. |
+| CVE-2026-38754, BusyBox source 1.38.0-r9 | Conditional CI acceptance: exact installed source includes the signed-off ifsbreakup backport. Raw CPE finding remains visible. | Not a scanner/database correction or blanket BusyBox exemption; source commit, binaries, namespace and severity must match. |
+| CVE-2026-38753, BusyBox source 1.38.0-r9 | Explicit temporary residual-risk acceptance for ephemeral PR CI only. No verified stable update; no candidate code or candidate-supplied awk program is executed in these application builds/tests. | awk use-after-free remains a real defect; memory corruption risk is not declared fixed or inapplicable. No production/runtime acceptance; changed application code invalidates the decision. |
+| CVE-2026-38755, BusyBox source 1.38.0-r9 | Explicit temporary residual-risk acceptance for ephemeral PR CI only. No request-controlled ash program/recursion is invoked by the reviewed application paths. | Stack exhaustion remains possible if vulnerable applets are invoked. Resource limits are only mitigation, not a fix; live candidate workloads remain prohibited. |
+
+BusyBox rows apply only to `busybox`, `busybox-binsh`, `ssl_client` at
+`1.38.0-r9`, APK source commit `670c4c332e98ff2e88db95867c088c82161d1cf5`.
+SQLite applies only to `sqlite-libs 3.54.1-r0`, source commit
+`f8081b25590214e2695a4faa77c7892bd902a4e8`. Namespace must be `nvd:cpe`, severity
+must still be High and no fixed version may be offered. Critical escalation,
+vendor-mapped findings, other packages/CVEs/versions and available fixes block.
+
+The original evidence is PR run `49368187080`, artifact `16798813594`, source
+`d9668934afef4aa28373d30b403080027846d68d`, Grype 0.122.1 with validated DB
+v6.1.10 built `2026-12-14T06:33:18Z`:
+
+| Application | Scanned manifest digest | Image config ID |
+| --- | --- | --- |
+| Backend | `sha256:93ae63d394114681d90182762639d4cd11a60426bb1c87bb92212af4713cfa99` | `sha256:ebbba83419deb690cbea6cf1da272656b8ab75153d0af85ad8a4ffd2d51bcaa1` |
+| Frontend | `sha256:375ac396a6b89c7f7d345b245013900ecfa93285b59a460bacdc5b73ad1bd5a3` | `sha256:623ae22742f2a02a8deb5b51c88cbc2a03df32a66852665b31146efbe1d6d68c` |
+| Controller | `sha256:d90c3b6e2ac7986af1760dd204b3aa21f65448e2c953806a8845c4751979f5bc` | `sha256:cab8586c33990640f7441a006e53036598de38bd1c117cf6e897acbb711bb8b4` |
+
+Rebuilds have new artifact identities. Conditional acceptance extends only to
+rebuilds satisfying the exact reviewed source-tree, pinned-base and installed
+package identities in the machine-readable decision. Every current digest is
+bound to its raw scan and recorded in the per-run risk-review JSON; mutable tags
+alone cannot authorize a rebuild. Application Dockerfiles now pin the same
+previously verified official Python/Node base manifest digests, without changing
+interpreter versions or application APIs/dependencies.
+
+Raw Grype scans retain `fail-build: true` / `severity-cutoff: high`. The existing
+aggregate gate also requires successful risk evaluation, complete original scans,
+and every required runtime scan. Missing, skipped, cancelled, altered, filtered
+or expired evidence fails closed. Full JSON findings and risk disposition remain
+downloadable together; a passing job means approved CI risk, not patched images.
+
+Current stable APK indexes still publish SQLite 3.54.1-r0 / BusyBox 1.38.0-r9;
+official Python/Node base digests and Alpine secfix mappings were rechecked and
+are unchanged. No safe stable package upgrade was found. Custom unreleased
+patch builds, edge repository mixing and severity-provider changes were rejected.
+Publishing/deployment workflows keep their original raw image gates, so CI-only
+acceptance cannot promote these vulnerable images.
 
 ## Reproduction and image mapping
 
@@ -29,7 +90,8 @@ share one source package; repeated rows are not distinct vulnerabilities.
 Each BusyBox CVE produces one match per binary package (nine per image).
 SQLite adds one. All these remaining matches use Grype namespace `nvd:cpe`;
 `fix.versions` is empty. Alpine's current v3.25 secfix metadata contains no mapping
-for these four CVEs. Scanner/provider disagreement is unresolved, not a pass.
+for these four CVEs. Scanner/provider disagreement remains unresolved; the
+temporary CI disposition above does not change these raw scan results.
 
 Local review tags/image IDs are not approved published registry digests. Runtime
 builds ran only fixed interpreter-version/content assertions, with no candidate
@@ -86,8 +148,8 @@ gate still fails on its nine High BusyBox package matches.
 - Recommended resolution: obtain vendor applicability/secfix confirmation and
   rescan a reviewed stable update. If the owner concludes this is inapplicable,
   obtain explicit scoped approval through the team's security process; no such
-  exception has been implemented here. Remaining risk: the High gate is blocked
-  and image applicability has not been independently approved.
+  production exception has been implemented here. Remaining risk: production and
+  runtime gates remain blocked; only the conditional PR CI decision above applies.
 
 ## BusyBox CVEs
 
@@ -121,7 +183,8 @@ Recommended action: security owner reviews vendor backport/applicability evidenc
 requests missing fixes/metadata, approves a compatible stable image update, then
 rebuilds/rescans all affected artifacts. Do not mix edge packages, add unreviewed
 source builds, delete SBOM metadata or change severity providers to obtain a pass.
-Remaining risk: nine High package matches per image remain unresolved by policy.
+Remaining risk: nine High package matches per image remain in raw results; their
+temporary CI-only disposition expires automatically and does not authorize use.
 
 ## Infrastructure and approval boundary
 

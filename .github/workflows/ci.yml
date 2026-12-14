@@ -183,11 +183,11 @@ jobs:
           EXECUTION_HOST_VERIFIED: "false"
         run: docker compose -f compose.execution-host.yaml config --quiet
       - name: Build backend image
-        run: docker build -t talentforge-backend:ci ./Backend
+        run: docker build --label "org.opencontainers.image.revision=$GITHUB_SHA" -t talentforge-backend:ci ./Backend
       - name: Build frontend image
-        run: docker build -t talentforge-frontend:ci ./Frontend
+        run: docker build --label "org.opencontainers.image.revision=$GITHUB_SHA" -t talentforge-frontend:ci ./Frontend
       - name: Build execution controller image
-        run: docker build -t talentforge-execution-controller:ci ./ExecutionService
+        run: docker build --label "org.opencontainers.image.revision=$GITHUB_SHA" -t talentforge-execution-controller:ci ./ExecutionService
       - name: Validate configured reviewed runtime bases
         if: vars.MEMBER4_PYTHON_BASE_IMAGE != '' && vars.MEMBER4_NODE_BASE_IMAGE != ''
         env:
@@ -254,6 +254,15 @@ jobs:
           severity-cutoff: high
           output-format: json
           output-file: grype-execution-controller.json
+      - name: Apply expiring PR 17 application-image CI risk review
+        id: application-risk-review
+        if: always() && (github.ref == 'refs/heads/sprint2/member4-devops' || github.ref == 'refs/pull/17/merge')
+        continue-on-error: true
+        env:
+          BACKEND_SCAN: ${{ steps.scan-backend.outcome }}
+          FRONTEND_SCAN: ${{ steps.scan-frontend.outcome }}
+          CONTROLLER_SCAN: ${{ steps.scan-execution-controller.outcome }}
+        run: python3 -B -m deployment.ci_image_risk
       - name: Retain independent image scan evidence
         if: always()
         uses: actions/upload-artifact@v4
@@ -270,9 +279,14 @@ jobs:
           BACKEND_SCAN: ${{ steps.scan-backend.outcome }}
           FRONTEND_SCAN: ${{ steps.scan-frontend.outcome }}
           CONTROLLER_SCAN: ${{ steps.scan-execution-controller.outcome }}
+          APPLICATION_RISK_REVIEW: ${{ steps.application-risk-review.outcome }}
           RUNTIME_SCANS_REQUIRED: ${{ vars.MEMBER4_PYTHON_BASE_IMAGE != '' && vars.MEMBER4_NODE_BASE_IMAGE != '' }}
         run: |
           failed=0
+          if [ "$APPLICATION_RISK_REVIEW" != "success" ] && [ "$APPLICATION_RISK_REVIEW" != "skipped" ]; then
+            echo "::error::Application image findings lack a valid, unexpired owner disposition"
+            failed=1
+          fi
           for scan in "Python runtime:$PYTHON_RUNTIME_SCAN" "Node runtime:$NODE_RUNTIME_SCAN"; do
             name="${scan%%:*}"
             outcome="${scan#*:}"
@@ -285,7 +299,8 @@ jobs:
           for scan in "Backend:$BACKEND_SCAN" "Frontend:$FRONTEND_SCAN" "Execution controller:$CONTROLLER_SCAN"; do
             name="${scan%%:*}"
             outcome="${scan#*:}"
-            if [ "$outcome" != "success" ]; then
+            if { [ "$APPLICATION_RISK_REVIEW" = "success" ] && [ "$outcome" != "success" ] && [ "$outcome" != "failure" ]; } ||
+               { [ "$APPLICATION_RISK_REVIEW" != "success" ] && [ "$outcome" != "success" ]; }; then
               echo "::error::$name image scan failed or did not run (outcome: $outcome)"
               failed=1
             fi

@@ -25,6 +25,7 @@ class WorkflowGateTests(unittest.TestCase):
         values = {
             'BACKEND_SCAN': 'success', 'FRONTEND_SCAN': 'success', 'CONTROLLER_SCAN': 'success',
             'PYTHON_RUNTIME_SCAN': 'skipped', 'NODE_RUNTIME_SCAN': 'skipped', 'RUNTIME_SCANS_REQUIRED': 'false',
+            'APPLICATION_RISK_REVIEW': 'success',
         }
         values.update(changes)
         return subprocess.run([self.bash, '--noprofile', '--norc', '-e', '-c', self.gate['run']], env=dict(os.environ, **values), capture_output=True, timeout=10).returncode
@@ -32,11 +33,21 @@ class WorkflowGateTests(unittest.TestCase):
     def test_application_scans_and_optional_unconfigured_runtimes_pass(self):
         self.assertEqual(self.execute(), 0)
 
-    def test_any_failed_cancelled_missing_or_skipped_required_scan_fails(self):
+    def test_any_cancelled_missing_or_skipped_required_scan_fails(self):
         for name in ('BACKEND_SCAN', 'FRONTEND_SCAN', 'CONTROLLER_SCAN'):
-            for state in ('failure', 'cancelled', 'skipped', ''):
+            for state in ('cancelled', 'skipped', ''):
                 with self.subTest(name=name, state=state):
                     self.assertNotEqual(self.execute(**{name: state}), 0)
+
+    def test_raw_findings_require_successful_owner_risk_evaluation(self):
+        for state in ('failure', 'cancelled', 'skipped', ''):
+            with self.subTest(state=state):
+                self.assertNotEqual(self.execute(BACKEND_SCAN='failure', APPLICATION_RISK_REVIEW=state), 0)
+        self.assertEqual(self.execute(BACKEND_SCAN='failure', APPLICATION_RISK_REVIEW='success'), 0)
+
+    def test_other_refs_keep_original_unfiltered_gate_when_policy_is_skipped(self):
+        self.assertEqual(self.execute(APPLICATION_RISK_REVIEW='skipped'), 0)
+        self.assertNotEqual(self.execute(APPLICATION_RISK_REVIEW='skipped', BACKEND_SCAN='failure'), 0)
 
     def test_configured_runtimes_cannot_skip_the_gate(self):
         self.assertNotEqual(self.execute(RUNTIME_SCANS_REQUIRED='true'), 0)
