@@ -736,6 +736,26 @@ class WorkspacePostgresTests(postgres_tests.PostgresIntegrationTests):
             ).fetchone()[0]
         self.assertEqual(receipt_state, "cancelled")
 
+    def test_in_progress_conflict_does_not_terminalize_the_durable_receipt(self):
+        self.configure_execution([("Visible case", "public", {}, "ok")])
+        workspace = self.open_workspace()
+        request_id = str(uuid4())
+        self.execution.execute.side_effect = HTTPException(409, "in progress")
+
+        self.call(
+            "POST",
+            f"/workspaces/{workspace['workspaceId']}/run?wait=true",
+            {"requestId": request_id, "files": [{"path": "main.py", "content": "pass"}]},
+            self.candidate,
+            expected=409,
+        )
+        with self.connect() as connection:
+            receipt_state = connection.execute(
+                "SELECT state FROM coding_execution_receipts WHERE request_id = %s",
+                (request_id,),
+            ).fetchone()[0]
+        self.assertEqual(receipt_state, "pending")
+
     def test_lifecycle_ownership_and_retry(self):
         opened = self.open_workspace()
         identifier = opened["workspaceId"]

@@ -557,9 +557,9 @@ def execute_workspace(cursor, connection, row, files, execution, request_id, pur
             row["id"], payload, wait=False
         )
     except HTTPException as exc:
-        if exc.status_code in {409, 422, 501}:
+        if exc.status_code in {422, 501}:
             # An explicit admission rejection is terminal. Transport/identity
-            # failures stay pending and require reconciliation, never reexecute.
+            # failures and 409 in-progress responses stay pending for recovery.
             cursor.execute(
                 "UPDATE coding_execution_receipts SET state = 'failed', updated_at = CURRENT_TIMESTAMP "
                 "WHERE request_id = %s AND state = 'pending'", (request_id,),
