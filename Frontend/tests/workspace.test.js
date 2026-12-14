@@ -109,6 +109,100 @@ test('live service requires token and forwards assessment ID, task ID and file s
  assert.deepEqual(snapshotFiles(session.files),[{path:'main.js',content:'code'}]);
 });
 
+test('backend task descriptions become workspace prompts without replacing other task fields',()=>{
+ const response={workspaceId:'w',task:{id:2,title:'Real task',description:'Implement the assigned algorithm.',instructions:['Use standard input.'],category:'Algorithms'},files:[]};
+ const session=normalizeSession(response);
+ assert.equal(session.task.prompt,response.task.description);
+ assert.equal(session.task.category,'Algorithms');
+ assert.deepEqual(session.task.instructions,response.task.instructions);
+ assert.equal(response.task.prompt,undefined);
+ const explicit=normalizeSession({...response,task:{...response.task,prompt:'Explicit prompt'}});
+ assert.equal(explicit.task.prompt,'Explicit prompt');
+});
+
+test('a validation rejection unlocks editing only after the backend confirms no durable receipt',async()=>{
+ for (const action of ['run','submit']) {
+  const states=[];const calls=[];let attempts=0;
+  const rejected=Object.assign(new Error('Source file exceeds the UTF-8 byte limit'),{status:422});
+  const service=createHttpWorkspaceService({token:'t',assessmentId:'1',onRunChange:value=>states.push(value),request:async(path,options)=>{
+   calls.push([path,options]);
+   if(options.method==='GET') throw Object.assign(new Error('Execution not found'),{status:404});
+   if(++attempts===1) throw rejected;
+   const run={run_id:options.body.requestId,status:'completed',test_results:[]};
+   return action==='submit'?{submissionId:7,status:'task_submitted',run}:run;
+  }});
+  await assert.rejects(service[action]({workspaceId:'w',files:[{path:'main.py',content:'x'.repeat(100001)}]}),error=>error===rejected);
+  assert.equal(states.at(-1),null);
+  assert.equal(calls.length,2);
+  assert.equal(calls[1][1].method,'GET');assert.equal(calls[1][1].token,'t');
+  const receipt=await service[action]({workspaceId:'w',files:[{path:'main.py',content:'corrected'}]});
+  assert.equal((receipt.run ?? receipt).status,'completed');
+  const posts=calls.filter(([,options])=>options.method==='POST');
+  assert.notEqual(posts[0][1].body.requestId,posts[1][1].body.requestId);
+  assert.equal(posts[1][1].body.files[0].content,'corrected');
+ }
+});
+
+test('a rejected POST retains its identity when the backend already holds a pending or final receipt',async()=>{
+ for (const status of ['queued','completed']) {
+  for (const postStatus of [409,422]) {
+   const calls=[];const states=[];let runId;
+   const rejected=Object.assign(new Error('Controller rejected or conflicted with admission'),{status:postStatus});
+   const service=createHttpWorkspaceService({token:'t',assessmentId:'1',onRunChange:value=>states.push(value),request:async(path,options)=>{
+    calls.push([path,options]);
+    if(options.method==='POST') {runId=options.body.requestId;throw rejected;}
+    return {run_id:runId,status,test_results:[]};
+   }});
+   await assert.rejects(service.run({workspaceId:'w',files:starter()}),error=>error===rejected);
+   assert.equal(states.at(-1).runId,runId);
+   await assert.rejects(service.run({workspaceId:'w',files:starter()}),/Resume or cancel/);
+   assert.equal(calls.length,2); // Observing a receipt never automatically replays POST.
+   if(status==='completed') {
+    assert.equal((await service.resume()).runId,runId);
+    assert.equal(states.at(-1),null);
+    assert.equal(calls.filter(([,options])=>options.method==='POST').length,1);
+   }
+  }
+ }
+});
+
+test('a failed receipt probe preserves the original validation error and pending request identity',async()=>{
+ for (const probeStatus of [401,403,503,undefined]) {
+  const states=[];let calls=0;
+  const rejected=Object.assign(new Error('Invalid source snapshot'),{status:422});
+  const service=createHttpWorkspaceService({token:'t',assessmentId:'1',onRunChange:value=>states.push(value),request:async(_path,options)=>{
+   calls++;
+   if(options.method==='POST') throw rejected;
+   throw Object.assign(new Error('Receipt probe failed'),{status:probeStatus});
+  }});
+  await assert.rejects(service.run({workspaceId:'w',files:starter()}),error=>error===rejected);
+  assert.ok(states.at(-1)?.runId);
+  await assert.rejects(service.run({workspaceId:'w',files:starter()}),/Resume or cancel/);
+  assert.equal(calls,2);
+ }
+});
+
+test('server failures and aborted requests keep their identity without an admission probe or automatic retry',async()=>{
+ for (const interrupted of [false,true]) {
+  const controller=new AbortController();const states=[];const calls=[];let runId;
+  const failure=Object.assign(new Error(interrupted?'Request aborted':'Execution service unavailable'),{status:interrupted?422:503});
+  const service=createHttpWorkspaceService({token:'t',assessmentId:'1',onRunChange:value=>states.push(value),request:async(path,options)=>{
+   calls.push([path,options]);
+   if(options.method==='POST') {
+    runId=options.body.requestId;
+    if(interrupted) controller.abort();
+    throw failure;
+   }
+   return {run_id:runId,status:'completed',test_results:[]};
+  }});
+  await assert.rejects(service.run({workspaceId:'w',files:starter()},controller.signal),error=>error===failure);
+  assert.equal(calls.length,1);assert.equal(states.at(-1).runId,runId);
+  const result=await service.resume();
+  assert.equal(result.runId,runId);assert.equal(states.at(-1),null);
+  assert.equal(calls.length,2);assert.equal(calls[1][1].method,'GET');
+ }
+});
+
 test('async execution polls its durable ID and returns only the final result',async()=>{
  const calls=[]; let runId;
  const service=createHttpWorkspaceService({token:'t',assessmentId:'1',pollIntervalMs:0,request:async(path,options)=>{

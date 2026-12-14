@@ -4,7 +4,7 @@ export function normalizeSession(response) {
   if (!response?.workspaceId || !response.task?.title || !Array.isArray(response.task.instructions)) {
     throw new Error('Invalid workspace response: expected workspaceId, task and files.');
   }
-  return {workspaceId:String(response.workspaceId), task:response.task, files:normalizeFiles(response.files)};
+  return {workspaceId:String(response.workspaceId), task:{...response.task, prompt:response.task.prompt ?? response.task.description}, files:normalizeFiles(response.files)};
 }
 export function normalizeResult(response) {
   const statuses=['completed','failed','timeout','compilation_error','runtime_error','rejected','unavailable','cancelled'];
@@ -68,6 +68,25 @@ export function createHttpWorkspaceService({request, token, assessmentId, taskId
     active = value;
     onRunChange(value ? {runId:value.requestId, workspaceId:value.workspaceId, action:value.action} : null);
   }
+  async function postSnapshot(operation, signal) {
+    try {
+      return await post(pathFor(operation.workspaceId, `${operation.action}?wait=false`), {
+        requestId:operation.requestId, files:operation.files,
+      }, signal);
+    } catch (error) {
+      // Validation/admission can reject a request before a durable run exists.
+      // A POST error alone cannot prove that: the backend may already hold a
+      // receipt even when its controller rejects or conflicts with the request.
+      if ([400,401,403,404,409,413,415,422].includes(error.status) && !signal?.aborted) {
+        try {
+          await request(pathFor(operation.workspaceId, `runs/${operation.requestId}`), {method:'GET', token, signal});
+        } catch (probeError) {
+          if (probeError.status === 404 && !signal?.aborted && active === operation) setActive(null);
+        }
+      }
+      throw error;
+    }
+  }
   async function complete(operation, response, signal) {
     const pollDeadline = Date.now() + 365_000;
     while (pendingStatuses.has(response?.status)) {
@@ -90,9 +109,7 @@ export function createHttpWorkspaceService({request, token, assessmentId, taskId
     }
     let submissionId = operation.submissionId;
     if (!result) {
-      const response = await post(pathFor(operation.workspaceId, `${operation.action}?wait=false`), {
-        requestId:operation.requestId, files:operation.files,
-      }, signal);
+      const response = await postSnapshot(operation, signal);
       if (operation.action === 'submit') {
         submissionId = response?.submissionId ?? response?.submission_id;
         if (!submissionId || response.status !== 'task_submitted' || !response.run) throw new Error('Task evaluation was not confirmed by the server.');
@@ -104,9 +121,7 @@ export function createHttpWorkspaceService({request, token, assessmentId, taskId
     if (operation.action === 'submit' && !submissionId) {
       // The initial response may have been lost. Replaying the same immutable
       // request retrieves its task receipt rather than submitting a second run.
-      const receipt = await post(pathFor(operation.workspaceId, 'submit?wait=false'), {
-        requestId:operation.requestId, files:operation.files,
-      }, signal);
+      const receipt = await postSnapshot(operation, signal);
       submissionId = receipt?.submissionId ?? receipt?.submission_id;
       if (!submissionId || receipt.status !== 'task_submitted') throw new Error('Task evaluation was not confirmed by the server.');
     }
