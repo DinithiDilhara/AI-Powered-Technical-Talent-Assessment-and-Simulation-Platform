@@ -52,8 +52,17 @@ Examples of confirmed upstream fixes are cross-spawn >=7.1.0
 ([upstream advisory](https://github.com/moxystudio/node-cross-spawn/security/advisories/GHSA-ghv9-86vm-4v8m))
 and node-tar >=8.0.0
 ([upstream advisory](https://github.com/isaacs/node-tar/security/advisories/GHSA-mpg7-vg3p-wc3m)).
-No forced transitive upgrade was needed in the runtime image. The frontend's
-existing package lock and its previously patched tooling are unchanged.
+No forced transitive upgrade was needed in the runtime image.
+
+The same review verified a compatible parent tooling update for the frontend's
+three moderate npm findings. Its existing `eslint ^10.10.0` range admits 10.17.0;
+that release and `@eslint/config-array 0.23.7` admit minimatch 11.0.13, above the
+[vendor's fixed 11.0.8](https://github.com/isaacs/minimatch/security/advisories/GHSA-c859-jr93-m5j4).
+Only nine ESLint-family lockfile entries changed; root dependency declarations
+and application code are unchanged. Node 22 tests/lint/build passed and the fresh
+lockfile audit reports **zero vulnerabilities at all severities**. No major
+override, ignore or audit-threshold change was used. The rebuilt frontend Grype
+gate still fails on its nine High BusyBox package matches.
 
 ## CVE-2026-119586: SQLite
 

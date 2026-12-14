@@ -155,8 +155,99 @@ finalizes an assessment. Consumers must retain these approved boundaries.
   the integration decisions does not supply the missing frontend data wiring.
 - Obtain remote CI evidence for the pushed commit and owner implementation reviews.
   The Grype image findings currently block CI; any exception needs security-owner
-  approval. The remaining moderate tooling reports are recorded rather than hidden.
+  approval. See the December 15 update below for the resolved moderate tooling reports.
 
-Estimated Member 4 repository implementation completion: **95%**. Dedicated-host
-acceptance and deployment readiness remain outstanding; this is not a production
-security approval. See `MEMBER4_DEPLOYMENT.md` for the guarded operator procedure.
+## December 15 verified follow-up
+
+This section supersedes historical image IDs, moderate npm findings, runtime
+build status and the earlier unweighted completion estimate above. Repository
+content and PR text remain English. No services, databases or team APIs were
+replaced, and no candidate execution was enabled.
+
+- Preserved and pushed `52e1911`, the independent-scan aggregate gate change.
+- Added default-disabled protected backend deployment preparation, exact daemon/
+  repository/digest/revision guards, existing-backend rollback binding, fixed
+  application/database health checks and automatic previous-digest restoration
+  on failure. It never migrates, changes database data or deploys execution.
+- Added 17 safe deployment/workflow tests, including actual aggregate Bash
+  evaluation for failed, cancelled, missing and skipped scanner outcomes.
+- CI retains JSON evidence for every built image and requires configured runtime
+  scans to succeed. No severity cutoff, scanner suppression or exception changed.
+- Built both runtime recipes as **unapproved local review artifacts**. Removed
+  unused inherited Node package managers; rescan removed 1 Critical + 34 High
+  package matches. The nine High BusyBox matches remain.
+- Updated nine ESLint-family lockfile entries within the existing major range;
+  root dependency declarations/application code are unchanged. ESLint 10.17.0 /
+  config-array 0.23.7 resolve minimatch 11.0.13. Fresh npm audit is zero at every
+  severity, replacing the historical three moderate reports.
+- Prepared twelve guarded live acceptance tests. Added multi-file/error handling,
+  bounded memory/PID/CPU, network/filesystem denial, cross-workspace freshness and
+  reopened-store orphan recovery fixtures. The live class is skipped before any
+  Docker call locally; those fixtures have **not been run live**.
+
+| Fresh verification | Result |
+| --- | --- |
+| Backend, new disposable PostgreSQL | 164 passed, 34 passing subtests, 0 failed/skipped |
+| Docker lifecycle in that suite | Passed, trusted fixed keeper only, execution disabled |
+| ExecutionService | 103 passed, 0 failed; 1 live class skipped (12 methods not run) |
+| Deployment/workflow safeguards | 17 passed, 0 failed/skipped; also passed remotely on Linux |
+| Frontend in Node 22 image after tooling update | 44 passed, 0 failed/skipped; lint/build passed |
+| Application images | Backend/frontend/controller builds passed; changed frontend rebuilt and checked |
+| Runtime recipes | Python/Node builds and trusted version checks passed; output digests not approved |
+| Compose/workflows | 5 Compose configurations and 5 workflow YAML/embedded-Python parses passed |
+| Python audit / static security | No known pinned Python dependency vulnerabilities; Bandit medium/high passed for service and deployment code |
+| npm audit | 0 critical/high/moderate/low |
+| Grype High/Critical gates | All five local review images blocked: backend 10, frontend 9, controller 10, Python runtime 10, Node runtime 9 High; zero Critical |
+
+The isolated temporary PostgreSQL cluster was stopped after tests. Existing
+databases, Docker volumes and unrelated containers were untouched. The only
+available execution daemon is Docker Desktop; no independent approved host or
+runtime binding was found. No image was published or deployed.
+
+The first pushed follow-up (`0da3ec8`) completed GitHub CI with 5/6 jobs passing on
+each push/PR run. PR run
+[49366739727](https://github.com/DinithiDilhara/AI-Powered-Technical-Talent-Assessment-and-Simulation-Platform/actions/runs/49366739727)
+retained all three image reports; inspected artifact `16797087591` confirms the
+same 10/9/10 High package matches. The aggregate gate was the only failing step.
+The final tooling/evidence commit triggers its own checks; PR #17 must report its
+actual latest checks before approval. A passing historical run is not substituted.
+
+See [the security-owner record](MEMBER4_SECURITY_DECISION.md) for each CVE, exact
+package/source/image mapping, vendor references, backport evidence and remaining
+risk. SQLite CLI exposure and the existing BusyBox 38754 backport require owner
+applicability review; neither is treated as a scanner pass or waived here.
+
+## Readiness and measurable completion
+
+`COMPLETE` below means the stated repository implementation was verified; it
+does not certify real sandbox enforcement or production acceptance.
+
+| Area | State | Remaining evidence/action |
+| --- | --- | --- |
+| Member 4 coding | COMPLETE | Tested code/configuration delivered; operational acceptance remains separate |
+| Backend integration | COMPLETE | Ownership, durable runs, immutable grading and task receipts tested |
+| Frontend integration | PARTIAL | Workspace adapter passes; Member 2 Store/CandidateFlow real data/claim/final-submit/reload wiring remains |
+| ExecutionService worker | COMPLETE | Contract/worker mock tests pass; live runtime behavior not verified |
+| Database integration | COMPLETE | Disposable PostgreSQL and populated additive migration rerun tests pass |
+| Application image builds | COMPLETE | All three build; vulnerability approval remains separate |
+| Runtime image preparation | PARTIAL | Both review artifacts built/scanned; reviewed published output digests absent |
+| CI checks | BLOCKED | Known High image findings preserve aggregate failure |
+| Security approval | BLOCKED | Security-owner disposition/stable fixes absent |
+| Dedicated-host acceptance | BLOCKED | Only shared Docker Desktop exists; live fixtures not run |
+| Delivery/deployment readiness | PARTIAL | Publishing/health/rollback workflow code tested; registry/hosts/secrets/protected environments and rollout not verified |
+| Team implementation approval | NOT VERIFIED | PR reviews requested from all three owners; no GitHub approvals recorded |
+| PR readiness | BLOCKED | Draft preserved; failing security gate and pending owner reviews |
+
+Member 4 delivery checkpoint completion is **90% (9/10)**: verified runtime policy,
+source validation/staging, Docker restriction configuration, deadlines/cancellation,
+durable identity/retry/recovery, owned cleanup, backend grading/authorization,
+database compatibility, and CI/release safeguards complete nine code/configuration
+checkpoints; independently approved live host acceptance is the tenth and blocked.
+This replaces the earlier 95% estimate and does not claim 90% proven containment.
+
+Full team production-readiness coverage is **38% (5/13)** using only COMPLETE rows
+in the table, equal weights and no credit for PARTIAL/BLOCKED/NOT VERIFIED.
+This is a transparent checklist metric, not permission to deploy or an estimate
+of exploit probability. Provision/approve the execution host and runtime images,
+resolve the security-owner findings, finish the owner integration handoffs and
+obtain passing CI/reviews before release. See `MEMBER4_DEPLOYMENT.md`.
