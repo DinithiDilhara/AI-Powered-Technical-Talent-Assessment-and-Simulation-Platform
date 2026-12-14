@@ -388,7 +388,26 @@ def _json_value(value):
         return number
 
     try:
-        return json.loads(value, parse_constant=reject_constant, parse_float=finite_float)
+        decoded = json.loads(value, parse_constant=reject_constant, parse_float=finite_float)
+        # Process output is untrusted even when its enclosing receipt is valid.
+        # Keep parsed JSON within the public schema's recursion budget and reject
+        # escaped lone surrogates before response serialization. Unsafe values
+        # remain ordinary captured text rather than breaking durable ingestion.
+        pending = [(decoded, 0)]
+        nodes = 0
+        while pending:
+            item, depth = pending.pop()
+            nodes += 1
+            if depth > 32 or nodes > 10_000:
+                raise ValueError("Output JSON exceeds the structural limit")
+            if isinstance(item, str):
+                item.encode("utf-8")
+            elif isinstance(item, dict):
+                pending.extend((key, depth + 1) for key in item)
+                pending.extend((child, depth + 1) for child in item.values())
+            elif isinstance(item, list):
+                pending.extend((child, depth + 1) for child in item)
+        return decoded
     except (ValueError, RecursionError):
         return value.rstrip("\r\n")
 

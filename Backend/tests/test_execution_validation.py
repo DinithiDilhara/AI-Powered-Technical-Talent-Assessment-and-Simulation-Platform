@@ -9,7 +9,10 @@ import httpx
 from pydantic import ValidationError
 
 from app.execution_service import ExecutionProgress
+from app.evaluation_schemas import TestResultInput as OutputTestResult
 from app.main import app
+from app.routers.workspaces import _json_value
+from app.security import create_access_token
 from app.workspace_schemas import WorkspaceRunRequest
 
 
@@ -29,6 +32,32 @@ class ExecutionValidationTests(unittest.TestCase):
                 WorkspaceRunRequest(files=[{"path": "main.py", "content": content}])
         with self.assertRaises(ValidationError):
             WorkspaceRunRequest(files=[{"path": f"file{i}.py", "content": "a" * 100_000} for i in range(11)])
+
+    def test_source_nul_is_rejected_before_database_or_execution_http(self):
+        body = json.dumps({"files": [{"path": "main.py", "content": "PRIVATE_SOURCE\x00"}]})
+        with patch("app.routers.workspaces.get_connection") as connection, \
+             patch("app.execution_service.build_opener") as opener:
+            result = self.request(body, {"Authorization": "Bearer " + create_access_token(1, "candidate")})
+            self.assertEqual(result.status_code, 422)
+            connection.assert_not_called()
+            opener.assert_not_called()
+
+    def test_unsafe_json_output_remains_serializable_captured_text(self):
+        for raw in (
+            "[" * 100 + "0" + "]" * 100,
+            '"\\ud800"', '{"\\ud800":"value"}', '{"value":"\\ud800"}',
+            "NaN", "1e99999", "[" + ",".join("0" for _ in range(10_001)) + "]",
+        ):
+            with self.subTest(raw=raw[:40]):
+                parsed = _json_value(raw)
+                self.assertEqual(parsed, raw)
+                result = OutputTestResult(test_case_id=1, status="failed", actual_output=parsed)
+                result.model_dump_json().encode("utf-8")
+        # The supported parser depth is also safe for the public Pydantic schema.
+        raw = "[" * 32 + "0" + "]" * 32
+        parsed = _json_value(raw)
+        self.assertIsInstance(parsed, list)
+        OutputTestResult(test_case_id=1, status="failed", actual_output=parsed).model_dump_json()
 
     def test_pending_receipt_cannot_contain_evidence_or_outcome(self):
         body = {

@@ -25,6 +25,10 @@ Hidden test names, inputs, descriptions, expected outputs, and private errors ar
 `GET /candidate/submissions/{submission_id}/evaluations` also returns a
 public-test-only summary and score; it never includes the hidden-derived
 deterministic or final score.
+The public score uses the accepted grading run's frozen scoring scale. Later
+task/configuration edits and preview runs do not change it. Legacy runs without
+a stored public projection return a public score of `0`; private grades are
+never used as a fallback.
 
 ## Workspace execution
 

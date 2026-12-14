@@ -56,6 +56,8 @@ class WorkspaceExecutionFile(BaseModel):
     @field_validator("content")
     @classmethod
     def bounded_utf8_source(cls, value):
+        if "\x00" in value:
+            raise ValueError("Source files must not contain NUL characters")
         if len(value.encode("utf-8")) > 100_000:
             raise ValueError("Source file exceeds the UTF-8 byte limit")
         return value

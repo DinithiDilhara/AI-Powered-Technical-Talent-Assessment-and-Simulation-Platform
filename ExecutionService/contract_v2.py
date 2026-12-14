@@ -179,6 +179,8 @@ class SourceFile(WireModel):
     @field_validator("content")
     @classmethod
     def content_size(cls, value):
+        if "\x00" in value:
+            raise ValueError("Source files must not contain NUL characters")
         if _utf8_size(value) > DEFAULT_LIMITS.per_file_utf8_bytes:
             raise ValueError("Source file exceeds the byte limit")
         return value

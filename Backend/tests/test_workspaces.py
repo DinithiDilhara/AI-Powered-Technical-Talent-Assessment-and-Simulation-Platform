@@ -201,6 +201,85 @@ class WorkspacePostgresTests(postgres_tests.PostgresIntegrationTests):
             ).fetchone()
             self.assertEqual(submission, ("in_progress", None))
 
+    def test_candidate_summary_uses_frozen_public_scale_after_employer_edits(self):
+        public_id, _hidden_id = self.configure_execution([
+            ("Visible case", "public", {}, "ok"),
+            ("PRIVATE_CASE", "hidden", {}, "PRIVATE_EXPECTED"),
+        ])
+        with self.connect() as connection:
+            connection.execute(
+                "UPDATE assessment_tasks SET maximum_score = 25 WHERE id = %s", (self.task_id,),
+            )
+        workspace = self.open_workspace()
+        request_id = str(uuid4())
+        self.execution.execute.side_effect = lambda _, payload: self.finished(payload)
+        receipt = self.call(
+            "POST", f"/workspaces/{workspace['workspaceId']}/submit",
+            {"requestId": request_id, "files": [{"path": "main.py", "content": "# inert fixture"}]},
+            self.candidate,
+        )
+        self.assertEqual(receipt["run"]["deterministic_score"], 10)
+        endpoint = f"/candidate/submissions/{workspace['submissionId']}/evaluations"
+        before = self.call("GET", endpoint, token=self.candidate)["evaluations"][0]
+        self.assertEqual(before["public_deterministic_score"], 10)
+        with self.connect() as connection:
+            self.assertEqual(connection.execute(
+                "SELECT deterministic_score FROM coding_evaluations WHERE task_id = %s", (self.task_id,),
+            ).fetchone()[0], 5)
+            connection.execute(
+                "UPDATE assessment_tasks SET maximum_score = 40 WHERE id = %s", (self.task_id,),
+            )
+            connection.execute(
+                "UPDATE coding_task_evaluation_configs SET maximum_score = 99 WHERE task_id = %s",
+                (self.task_id,),
+            )
+        after = self.call("GET", endpoint, token=self.candidate)["evaluations"][0]
+        self.assertEqual(after, before)
+        self.assertEqual(after["public_test_summary"]["passed"], 1)
+        self.assertNotIn("deterministic_score", after)
+        self.assertNotIn("final_score", after)
+        self.assertNotIn("PRIVATE", json.dumps(after))
+        self.execution.execute.side_effect = lambda _, payload: self.finished(payload, {public_id: "wrong"})
+        preview = self.call(
+            "POST", f"/workspaces/{workspace['workspaceId']}/run",
+            {"requestId": str(uuid4()), "files": [{"path": "main.py", "content": "# inert fixture"}]},
+            self.candidate,
+        )
+        self.assertEqual(preview["deterministic_score"], 0)
+        self.assertEqual(self.call("GET", endpoint, token=self.candidate)["evaluations"][0], before)
+        # Pre-v2 projections have no frozen public score: do not substitute the
+        # private all-test grade or mutable current settings.
+        with self.connect() as connection:
+            connection.execute(
+                "UPDATE coding_execution_runs SET candidate_test_summary = '{}'::jsonb WHERE id = %s",
+                (request_id,),
+            )
+        legacy = self.call("GET", endpoint, token=self.candidate)["evaluations"][0]
+        self.assertEqual(legacy["public_deterministic_score"], 0)
+
+    def test_deep_or_invalid_unicode_output_does_not_block_durable_result_ingestion(self):
+        public_id, = self.configure_execution([("Visible case", "public", {}, "ok")])
+        workspace = self.open_workspace()
+        endpoint = f"/workspaces/{workspace['workspaceId']}"
+        for raw in ("[" * 100 + "0" + "]" * 100, '"\\ud800"', '{"\\ud800":"value"}'):
+            with self.subTest(raw=raw[:40]):
+                request_id = str(uuid4())
+                self.execution.execute.side_effect = lambda _, payload: self.finished(payload, {public_id: raw})
+                run = self.call(
+                    "POST", endpoint + "/run",
+                    {"requestId": request_id, "files": [{"path": "main.py", "content": "# inert fixture"}]},
+                    self.candidate,
+                )
+                self.assertEqual(run["status"], "completed")
+                self.assertEqual(run["test_results"][0]["actual_output"], raw)
+                json.dumps(run, ensure_ascii=False).encode("utf-8")
+                cached = self.call("GET", endpoint + f"/runs/{request_id}", token=self.candidate)
+                self.assertEqual(cached, run)
+                with self.connect() as connection:
+                    self.assertEqual(connection.execute(
+                        "SELECT state FROM coding_execution_receipts WHERE request_id = %s", (request_id,),
+                    ).fetchone()[0], "completed")
+
     def test_candidate_task_requires_invitation_and_preserves_task_and_execution_limits(self):
         public_id, _hidden_id = self.configure_execution([
             ("Visible case", "public", {"visible": True}, "ok"),

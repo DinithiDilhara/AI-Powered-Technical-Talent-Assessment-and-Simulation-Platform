@@ -135,6 +135,14 @@ class ContractBoundaryTests(unittest.TestCase):
         with self.assertRaises(ValidationError):
             request.memory_limit_mb = 4096
 
+    def test_source_nul_is_rejected_with_a_sanitized_contract_error(self):
+        files = [{"path": "main.py", "content": "PRIVATE_SENTINEL_7f0c\x00"}]
+        self.assert_safe_rejection(
+            lambda: parse_execute_request(wire(request_payload(files=files))),
+            code="INVALID_EXECUTION_REQUEST",
+        )
+        self.assertRaises(ValidationError, SourceFile, **files[0])
+
     def test_raw_json_rejects_duplicate_keys_nonfinite_values_and_trailing_documents(self):
         examples = [
             b'{"a":1,"a":2}',

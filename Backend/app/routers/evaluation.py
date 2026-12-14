@@ -14,7 +14,7 @@ from app.evaluation_schemas import (
 )
 from app.schemas import AssessmentTaskCreate
 from app.execution_service import get_execution_service
-from app.evaluation_service import normalize_task_score, score_test_results
+from app.evaluation_service import score_test_results
 
 
 router = APIRouter(tags=["Evaluation"])
@@ -428,15 +428,15 @@ def get_candidate_evaluation_summary(
         with connection.cursor(row_factory=dict_row) as cursor:
             cursor.execute(
                 """SELECT e.task_id, e.evaluation_status, e.rubric_version,
-                          e.evaluated_at, t.maximum_score,
+                          e.evaluated_at, latest_run.candidate_test_summary,
                           tr.test_case_id, tr.status, tr.earned_points, tr.maximum_points
                    FROM coding_evaluations e
                    JOIN submissions s ON s.id = e.submission_id
                    JOIN candidates c ON c.id = s.candidate_id
-                   JOIN assessment_tasks t ON t.id = e.task_id
                    LEFT JOIN LATERAL (
-                       SELECT evidence.execution_run_id AS id
+                       SELECT run.id, run.candidate_test_summary
                        FROM coding_evaluation_evidence evidence
+                       JOIN coding_execution_runs run ON run.id = evidence.execution_run_id
                        WHERE evidence.submission_id = e.submission_id
                          AND evidence.task_id = e.task_id
                        ORDER BY evidence.created_at DESC, evidence.execution_run_id DESC
@@ -456,7 +456,7 @@ def get_candidate_evaluation_summary(
                 "evaluation_status": row["evaluation_status"],
                 "rubric_version": row["rubric_version"],
                 "evaluated_at": row["evaluated_at"],
-                "maximum_score": row["maximum_score"],
+                "candidate_test_summary": row["candidate_test_summary"] or {},
                 "public_test_results": [],
             })
             if row["test_case_id"] is not None:
@@ -469,15 +469,14 @@ def get_candidate_evaluation_summary(
         evaluations = []
         for evaluation in grouped.values():
             public_summary = score_test_results(evaluation.pop("public_test_results"))
-            maximum_score = evaluation.pop("maximum_score")
+            # The accepted run froze the scoring scale. Current employer edits
+            # must not regrade it, and legacy empty projections must never fall
+            # back to the private deterministic/final score.
+            public_score = evaluation.pop("candidate_test_summary").get("deterministic_score", 0)
             evaluations.append({
                 **evaluation,
                 "public_test_summary": public_summary,
-                "public_deterministic_score": normalize_task_score(
-                    public_summary["earned_points"],
-                    public_summary["maximum_points"],
-                    maximum_score,
-                ),
+                "public_deterministic_score": public_score,
             })
         return {
             "submission_id": submission_id,
