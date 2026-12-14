@@ -103,12 +103,108 @@ test('demo execution returns challenge-neutral examples without claiming evaluat
 });
 test('live service requires token and forwards assessment ID, task ID and file snapshot',async()=>{
  assert.throws(()=>createHttpWorkspaceService({request:()=>{},assessmentId:'1'}),/Sign in/);
- const calls=[]; const request=async(path,options)=>{calls.push([path,options]); return path==='/workspaces'?{workspaceId:'ws/1',task:{title:'Real',instructions:[]},files:[{path:'main.js',content:'code'}]}:path.endsWith('/run')?{status:'completed',stdout:'ok',exitCode:0,tests:[{id:1,name:'sample',status:'passed'}]}:{status:'submitted',submissionId:'s1'};};
+ const calls=[]; const request=async(path,options)=>{calls.push([path,options]); return path==='/workspaces'?{workspaceId:'ws/1',task:{title:'Real',instructions:[]},files:[{path:'main.js',content:'code'}]}:path.includes('/run?')?{run_id:options.body.requestId,status:'completed',stdout:'ok',exitCode:0,tests:[{id:1,name:'sample',status:'passed'}]}:{status:'task_submitted',submissionId:'s1',run:{run_id:options.body.requestId,status:'completed',test_results:[]}};};
  const service=createHttpWorkspaceService({request,token:'token',assessmentId:'1',taskId:'2'}); const session=await service.open(); const result=await service.run(session); const receipt=await service.submit(session);
- assert.equal(result.simulated,false); assert.equal(receipt.simulated,false); assert.equal(calls[0][1].token,'token'); assert.deepEqual(calls[0][1].body,{assessmentId:'1',taskId:'2'}); assert.equal(calls[1][0],'/workspaces/ws%2F1/run'); assert.deepEqual(calls[1][1].body,{files:[{path:'main.js',content:'code'}]});
+ assert.equal(result.simulated,false); assert.equal(receipt.simulated,false); assert.equal(calls[0][1].token,'token'); assert.deepEqual(calls[0][1].body,{assessmentId:'1',taskId:'2'}); assert.equal(calls[1][0],'/workspaces/ws%2F1/run?wait=false'); assert.deepEqual(calls[1][1].body.files,[{path:'main.js',content:'code'}]); assert.match(calls[1][1].body.requestId,/^[0-9a-f-]{36}$/);
  assert.deepEqual(snapshotFiles(session.files),[{path:'main.js',content:'code'}]);
 });
-test('invalid live responses and unconfirmed submissions are rejected, never replaced with mock success',async()=>{
+
+test('async execution polls its durable ID and returns only the final result',async()=>{
+ const calls=[]; let runId;
+ const service=createHttpWorkspaceService({token:'t',assessmentId:'1',pollIntervalMs:0,request:async(path,options)=>{
+  calls.push([path,options]);
+  if(options.method==='POST') {runId=options.body.requestId; return {run_id:runId,status:'queued',test_results:[]};}
+  return {run_id:runId,status:calls.length===2?'running':'completed',test_results:[],stdout:'done'};
+ }});
+ const result=await service.run({workspaceId:'w',files:starter()});
+ assert.equal(result.status,'completed'); assert.equal(result.stdout,'done');
+ assert.equal(calls.length,3); assert.equal(calls[1][0],`/workspaces/w/runs/${runId}`);
+ assert.equal(calls[1][1].method,'GET'); assert.equal(calls[1][1].token,'t');
+});
+
+test('a lost response resumes with the same immutable request instead of creating another run',async()=>{
+ const calls=[]; let runId; let attempts=0;
+ const originalFiles=starter();
+ const service=createHttpWorkspaceService({token:'t',assessmentId:'1',request:async(path,options)=>{
+  calls.push([path,options]);
+  if(options.method==='GET') {const error=new Error('not admitted yet');error.status=404;throw error;}
+  attempts++;
+  if(attempts===1) {runId=options.body.requestId;throw new Error('response lost');}
+  return {run_id:runId,status:'completed',test_results:[]};
+ }});
+ await assert.rejects(service.run({workspaceId:'w',files:originalFiles}),/response lost/);
+ originalFiles[0].content='edited after the request';
+ await assert.rejects(service.run({workspaceId:'w',files:originalFiles}),/Resume or cancel/);
+ const result=await service.resume();
+ const posts=calls.filter(([,options])=>options.method==='POST');
+ assert.equal(result.runId,runId); assert.equal(posts.length,2);
+ assert.equal(posts[1][1].body.requestId,posts[0][1].body.requestId);
+ assert.equal(posts[1][1].body.files[0].content,'const x = 1;\nconsole.log(x);');
+});
+
+test('aborting polling keeps the run available for authenticated server cancellation',async()=>{
+ const controller=new AbortController();const calls=[];let runId;
+ const service=createHttpWorkspaceService({token:'t',assessmentId:'1',request:async(path,options)=>{
+  calls.push([path,options]);
+  if(options.method==='DELETE') return {status:'cancelling'};
+  runId=options.body.requestId;controller.abort();
+  return {run_id:runId,status:'running',test_results:[]};
+ }});
+ await assert.rejects(service.run({workspaceId:'w',files:starter()},controller.signal),{name:'AbortError'});
+ const result=await service.cancel();
+ assert.equal(result.status,'cancelling');assert.equal(calls.length,2);
+ assert.equal(calls[1][0],`/workspaces/w/runs/${runId}`);assert.equal(calls[1][1].token,'t');
+});
+
+test('polling rejects a result for another run and never reports it as success',async()=>{
+ const service=createHttpWorkspaceService({token:'t',assessmentId:'1',request:async()=>({run_id:'another-run',status:'completed',test_results:[]})});
+ await assert.rejects(service.run({workspaceId:'w',files:starter()}),/did not match/);
+});
+
+test('accepted task grading cannot be cancelled through the candidate service',async()=>{
+ let calls=0;
+ const service=createHttpWorkspaceService({token:'t',assessmentId:'1',request:async()=>{calls++;throw new Error('response lost');}});
+ await assert.rejects(service.submit({workspaceId:'w',files:starter()}),/response lost/);
+ await assert.rejects(service.cancel(),/Accepted task grading continues/);
+ assert.equal(calls,1);
+});
+
+test('unavailable and rejected task receipts preserve acknowledgement without claiming a recorded grade',async()=>{
+ for (const status of ['unavailable','rejected']) {
+  const requestIds=[];
+  const service=createHttpWorkspaceService({token:'t',assessmentId:'1',request:async(_path,options)=>{
+   requestIds.push(options.body.requestId);
+   return {submissionId:7,status:'task_submitted',run:{run_id:options.body.requestId,status,test_results:[]}};
+  }});
+  const input={workspaceId:'w',files:starter()};
+  const receipt=await service.submit(input);
+  assert.equal(receipt.submissionId,7);assert.equal(receipt.run.status,status);
+  assert.equal(receipt.evaluationRecorded,false);
+  assert.match(receipt.message,/submission acknowledged/);
+  assert.match(receipt.message,/no final grade was recorded/);
+  assert.doesNotMatch(receipt.message,/Task evaluation recorded/);
+  assert.equal(requestIds.length,1); // Failed grading never triggers an automatic rerun.
+  await service.submit(input); // An explicit retry receives a fresh execution identity.
+  assert.equal(requestIds.length,2);assert.notEqual(requestIds[0],requestIds[1]);
+ }
+});
+
+test('lost task receipt is recovered idempotently without finalizing the assessment',async()=>{
+ let attempts=0;let runId;const calls=[];
+ const service=createHttpWorkspaceService({token:'t',assessmentId:'1',request:async(path,options)=>{
+  calls.push([path,options]);
+  if(options.method==='GET') return {run_id:runId,status:'completed',test_results:[]};
+  attempts++;runId=options.body.requestId;
+  if(attempts===1) throw new Error('response lost');
+  return {submissionId:7,status:'task_submitted',run:{run_id:runId,status:'completed',test_results:[]}};
+ }});
+ await assert.rejects(service.submit({workspaceId:'w',files:starter()}),/response lost/);
+ const receipt=await service.resume();
+ assert.equal(receipt.submissionId,7);assert.match(receipt.message,/assessment separately/);
+ assert.equal(calls.filter(([,options])=>options.method==='POST').length,2);
+ assert.equal(calls[0][1].body.requestId,calls[2][1].body.requestId);
+});
+test('invalid live responses and unconfirmed task submissions are rejected, never replaced with mock success',async()=>{
  assert.throws(()=>normalizeSession({workspaceId:1}),/Invalid/); assert.throws(()=>normalizeResult({status:'simulated',tests:[]}),/Invalid/); const service=createHttpWorkspaceService({token:'t',assessmentId:'1',request:async()=>({status:'pending'})}); await assert.rejects(service.submit({workspaceId:'w',files:[]}),/not confirmed/);
 });
 

@@ -68,13 +68,24 @@ function Workspace({id,taskId,assessment,challenge,task,preview,demo,token}) {
   const [result,setResult] = useState(null);
   const [stale,setStale] = useState(false);
   const [receipt,setReceipt] = useState(null);
+  const [activeRun,setActiveRun] = useState(null);
+  const [api] = useState(() => demo
+    ? createDemoService(task,getMockWorkspaceFiles(id,taskId))
+    : createHttpWorkspaceService({request:apiRequest,token,assessmentId:id,taskId,onRunChange:setActiveRun}));
   const operation = useRef(null);
   useEffect(()=>()=>{operation.current?.abort(); operation.current=null;},[]);
   const files = session?.files ?? [];
   const activeFile = files.find(file=>file.id===activeId);
-  const disabled = !!busy || !!receipt;
+  const receiptLocksEditing = !!receipt && receipt.evaluationRecorded !== false;
+  const disabled = !!busy || receiptLocksEditing || !!activeRun;
   const assessmentPath = candidateAssessmentPath(id, challenge, {preview});
-  function service() {return demo ? createDemoService(task,getMockWorkspaceFiles(id,taskId)) : createHttpWorkspaceService({request:apiRequest,token,assessmentId:id,taskId});}
+  function recordSubmission(response) {
+    setReceipt(response);
+    if (response.run) {setResult(response.run); setTab('output'); setStale(false);}
+    if (response.evaluationRecorded === false) {
+      setError('The task was not graded. You can edit these files and explicitly submit a new execution to retry.');
+    }
+  }
   async function perform(action) {
     if (operation.current) return;
     const controller = new AbortController();
@@ -82,7 +93,6 @@ function Workspace({id,taskId,assessment,challenge,task,preview,demo,token}) {
     setBusy(action); setError('');
     if (action==='run') {setTab('output'); setResult(null); setStale(false);}
     try {
-      const api = service();
       if (action==='open') {
         const opened = await api.open(controller.signal);
         if (!controller.signal.aborted) {setSession(opened); setActiveId(opened.files[0]?.id ?? null);}
@@ -91,10 +101,31 @@ function Workspace({id,taskId,assessment,challenge,task,preview,demo,token}) {
         if (!controller.signal.aborted) setResult(response);
       } else if (action==='submit') {
         const response = await api.submit({workspaceId:session.workspaceId, files},controller.signal);
-        if (!controller.signal.aborted) setReceipt(response);
+        if (!controller.signal.aborted) recordSubmission(response);
+      } else if (action==='resume') {
+        const submission = activeRun?.action === 'submit';
+        const response = await api.resume(controller.signal);
+        if (!controller.signal.aborted) {
+          if (submission) recordSubmission(response);
+          else setResult(submission ? response.run : response);
+        }
       }
     } catch(err) {if (!controller.signal.aborted) setError(err?.message || 'The workspace request failed.');}
     finally {if (operation.current===controller) {operation.current=null; setBusy('');}}
+  }
+  async function cancelRun() {
+    operation.current?.abort();
+    const controller = new AbortController();
+    operation.current = controller;
+    setBusy('cancel'); setError('');
+    try {
+      await api.cancel(controller.signal);
+      if (!controller.signal.aborted) setError('Cancellation requested. Resume this run to retrieve its final status.');
+    } catch (err) {
+      if (!controller.signal.aborted) setError(err?.message || 'Cancellation could not be confirmed. Resume or retry cancellation.');
+    } finally {
+      if (operation.current===controller) {operation.current=null; setBusy('');}
+    }
   }
   function updateFiles(next) {
     setSession(previous=>({...previous,files:next}));
@@ -107,19 +138,23 @@ function Workspace({id,taskId,assessment,challenge,task,preview,demo,token}) {
   function add(path) {if(disabled) return; const file=createFile(files,path); updateFiles([...files,file]); setActiveId(file.id);}
   function remove(fileId) {if(disabled) return; const next=deleteFile(files,fileId,activeId); updateFiles(next.files); setActiveId(next.activeId);}
   function change(content) {if(disabled || !activeFile) return; updateFiles(editFile(files,activeId,content));}
-  function submit() {if(window.confirm(demo?'Continue with this simulated submission? No code will be sent to the backend.':'Submit these files for assessment?')) void perform('submit');}
+  function submit() {if(window.confirm(demo?'Continue with this simulated submission? No code will be sent to the backend.':'Submit these files for this task? Submit the complete assessment separately.')) void perform('submit');}
   return <div className="engineering-workspace">
     <header className="ew-header">
       <div className="ew-brand"><Logo/><span className="ew-header-divider"/><Link className="ew-back-link" to={assessmentPath}><ArrowLeft size={15}/>Candidate assessment</Link></div>
       <div className="ew-assessment-title"><span className="ew-header-kicker">ENGINEERING WORKSPACE</span><h1>{assessment?.title || 'Engineering assessment'}</h1></div>
       <div className="ew-header-actions">{demo ? <span className="ew-simulation-notice">Code execution and submission are simulated until backend integration.</span> : <span className="ew-mock-badge">API MODE</span>}
         <Button type="button" variant="outline" disabled={disabled || !session || !files.length} onClick={()=>void perform('run')}><Play size={15}/>{busy==='run'?'Running…':'Run Code'}</Button>
-        <Button type="button" disabled={disabled || !session || !files.length} onClick={submit}><Send size={15}/>{busy==='submit'?'Submitting…':receipt?'Submitted':'Submit'}</Button>
+        <Button type="button" disabled={disabled || !session || !files.length} onClick={submit}><Send size={15}/>{busy==='submit'?'Submitting…':receiptLocksEditing?'Submitted':'Submit'}</Button>
+        {!demo && activeRun && <>
+          <Button type="button" variant="outline" disabled={!!busy} onClick={()=>void perform('resume')}>Resume run</Button>
+          {activeRun.action === 'run' && <Button type="button" variant="outline" disabled={busy==='cancel'} onClick={()=>void cancelRun()}>{busy==='cancel'?'Cancelling…':'Cancel run'}</Button>}
+        </>}
       </div>
     </header>
     <main className="ew-main">
       {error && <div className="ew-notice ew-error" role="alert">{error}</div>}
-      {receipt && <div className="ew-notice" role="status">{receipt.message} Editing is locked for this session.</div>}
+      {receipt && <div className="ew-notice" role="status">{receipt.message}{receiptLocksEditing && ' Editing is locked for this session.'}</div>}
       {session ? <div className="ew-grid">
         <WorkspaceFileExplorer files={files} activeFileId={activeId} onSelectFile={setActiveId} onCreate={add} onDelete={remove} disabled={disabled} demo={demo}/>
         <WorkspaceEditor file={activeFile} onChange={change} disabled={disabled}/>
