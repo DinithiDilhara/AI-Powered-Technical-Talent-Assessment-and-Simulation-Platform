@@ -7,6 +7,7 @@ on:
       - main
       - development
       - 'feature/**'
+      - 'sprint2/**'
   pull_request:
     branches:
       - development
@@ -64,11 +65,15 @@ jobs:
           python -m pip install -r requirements.txt
           python -m pip install pytest httpx
 
+      - name: Preload workspace lifecycle test image
+        run: docker pull python:3.12-alpine
+
       - name: Run API tests
         working-directory: Backend
         env:
           JWT_SECRET_KEY: ci-testing-only-secret
           TEST_DATABASE_URL: postgresql://postgres:ci-test-only@localhost:5432/talentforge_test
+          RUN_DOCKER_TESTS: "1"
         run: python -m pytest tests -v
 
 
@@ -83,6 +88,37 @@ jobs:
       - run: python -m pip install -r Backend/requirements.txt
       - run: python -m compileall -q Backend/app
 
+  execution-service-tests:
+    name: Execution Service Contract Tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install service and test dependencies
+        run: python -m pip install -r ExecutionService/requirements.txt httpx
+      - name: Compile execution service
+        run: python -m compileall -q ExecutionService
+      - name: Run execution service tests
+        run: python -B -m unittest discover -s ExecutionService/tests -v
+
+  execution-service-security:
+    name: Execution Service Security Checks
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install security scanners
+        run: python -m pip install bandit==1.9.4 pip-audit==2.10.1
+      - name: Scan service code
+        run: bandit -q -ll -r ExecutionService -x ExecutionService/tests -s B108
+      - name: Audit service dependencies
+        run: pip-audit -r ExecutionService/requirements.txt
+
+
   docker:
     name: Docker Compose Validation
     runs-on: ubuntu-latest
@@ -91,7 +127,13 @@ jobs:
       - name: Validate Compose configuration
         env:
           JWT_SECRET_KEY: ci-validation-only-not-for-production
+          EXECUTION_SERVICE_TOKEN: ci-validation-only-not-for-production
         run: docker compose -f compose.yaml config --quiet
+      - name: Validate workspace Compose configuration
+        env:
+          JWT_SECRET_KEY: ci-validation-only-not-for-production
+          EXECUTION_SERVICE_TOKEN: ci-validation-only-not-for-production
+        run: docker compose -f compose.yaml -f compose.workspaces.yaml config --quiet
       - name: Validate production configuration
         env:
           DATABASE_URL: postgresql://app:validation-only@db.example:5432/talentforge
@@ -99,4 +141,10 @@ jobs:
           CORS_ORIGINS: https://frontend.example
           FRONTEND_BASE_URL: https://frontend.example
         run: docker compose -f compose.production.yaml config --quiet
+      - name: Build backend image
+        run: docker build -t talentforge-backend:ci ./Backend
+      - name: Build frontend image
+        run: docker build -t talentforge-frontend:ci ./Frontend
+      - name: Build execution controller image
+        run: docker build -t talentforge-execution-controller:ci ./ExecutionService
 

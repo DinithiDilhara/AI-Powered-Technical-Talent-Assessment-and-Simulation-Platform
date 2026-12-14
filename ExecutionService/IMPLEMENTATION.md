@@ -8,9 +8,10 @@ processes, or change existing workspace lifecycle behavior. The current backend
 continues to receive the existing safe 501 response for its missing execution
 operation when the service is reachable. No environment switch enables v2.
 
-The current controller and all backend, frontend, Compose, CI, database, and
-existing API files are unchanged. This is the first reviewable implementation
-phase, not a working or verified untrusted-code executor.
+The controller, backend, frontend, Compose, database, and existing API behavior
+remain unchanged. CI now runs the contract suite and a gated workspace lifecycle
+Docker integration test; this phase is still not a working or verified
+untrusted-code executor.
 
 ### Runtime policy
 
@@ -80,6 +81,24 @@ database for PostgreSQL checks; never point them at application data. Real Docke
 checks remain opt-in and must run on isolated test infrastructure. No candidate
 source is evaluated by the new validation/policy tests.
 
+The GitHub workflow includes:
+
+- Python 3.12 contract and compatibility tests.
+- Bandit static analysis and `pip-audit` for the controller's Python
+  dependencies. Bandit's B108 rule is excluded because `/tmp` is an explicitly
+  size-limited private tmpfs inside the workspace container, not a host temp
+  directory.
+- A Docker lifecycle integration test on an ephemeral GitHub-hosted runner;
+  it starts only the fixed workspace keeper process and does not execute
+  candidate source.
+- Compose validation and local image builds for the existing backend, frontend,
+  and workspace controller.
+
+The runtime images, image publishing, and deployment automation are deliberately
+not enabled: there are no reviewed runtime image digests, registry credentials,
+or verified dedicated execution host in this checkout. CI builds are not
+production artifacts.
+
 ### Coordination before the execution phase
 
 - Member 1: commit stable run identities/snapshots before dispatch, provide
@@ -92,6 +111,9 @@ source is evaluated by the new validation/policy tests.
   elapsed durations in the v2 public projection. The current backend sends none
   of the required v2 manifest/deadline fields and expects a synchronous result;
   it cannot be connected to v2 implicitly.
+- The backend's current workspace submission route marks the whole assessment
+  submission as `submitted`. Do not connect task-level execution to that route
+  until the owner agrees the task-versus-assessment completion contract.
 - Member 4: build trusted Python/Node keeper and staging images, implement fresh
   per-case execution, bounded streams, autonomous hard deadlines, cancellation,
   idempotent jobs and owned cleanup. Package the new modules deliberately: the
@@ -103,3 +125,6 @@ private authenticated TLS, effective resource/security restrictions, image
 digests, no application/database assets on that daemon, no candidate socket or
 secrets, and outage/deadline/cleanup behavior. A flag asserting isolation is not
 verification. Keep the execution endpoint unavailable until that gate is met.
+The checked-out Compose configuration instead mounts the local daemon socket
+into the workspace controller, so it is not an acceptable candidate-execution
+host boundary.
