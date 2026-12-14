@@ -13,12 +13,18 @@ static analysis, Compose validation, and three existing image builds. It adds:
 - Frontend `npm audit --audit-level=high` and backend `pip-audit`.
 - High/critical vulnerability gates for the built backend, frontend, and controller
   images using the SHA-pinned Anchore action.
+- Independent image scans followed by an aggregate gate, so one failed image scan
+  does not hide results for the remaining built images.
 - Parser validation of the new disabled dedicated-host Compose template.
 - Read-only workflow permissions, job time limits, and superseded-run cancellation.
 
 Scanners use current external advisory feeds in CI. They have not been claimed to
 pass offline, and finding a vulnerability must not silently disable the gate.
 There is no automatic dependency upgrade or broad vulnerability exception.
+The aggregate step preserves the High cutoff: any failed or skipped required
+backend, frontend, or controller scan fails the job. Optional reviewed runtime
+image scans are skipped unless both approved Python and Node base-image variables
+are configured; if run, their failures also fail the job.
 
 The opt-in `RUN_DOCKER_TESTS=1` backend test uses an ephemeral GitHub-hosted runner
 and the existing workspace keeper process only. It verifies lifecycle and expiry;

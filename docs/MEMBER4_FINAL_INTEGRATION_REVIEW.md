@@ -90,6 +90,26 @@ security-owner review before a scoped exception or severity-source policy change
 the image gate remains blocking. No ignore list, threshold reduction, forced
 merge or branch-protection bypass was added.
 
+### Current Grype rescan
+
+After the `c8936ac` source was checked out, all three application images were
+rebuilt locally without build cache and scanned independently with Grype `0.122.1`
+and vulnerability DB `v6.1.10` (built `2026-12-14T06:33:18Z`, the same database
+build reported by the failed CI scan). These local image builds are not the remote
+CI image artifacts. Backend and controller scans reported `sqlite-libs 3.54.1-r0`
+for `CVE-2026-119586` and BusyBox `1.38.0-r9` for
+`CVE-2026-38753/38754/38755`; frontend reported the three BusyBox findings.
+All have blank fixed-version fields in this database. No Critical matches were
+reported. Each scan exited `2` at the unchanged High threshold. Do not remove the
+gate or substitute an unverified package update; request security-owner
+adjudication until Alpine publishes an applicable fix or the advisory is corrected.
+
+The CI workflow now allows each configured image scan to finish and then fails an
+aggregate gate if any required image scan fails or does not run. The cutoff and
+scanner action pin remain unchanged. The frontend scan also reported Medium
+minimatch findings; these do not meet the image gate threshold and are tracked
+separately from the unresolved High BusyBox reports.
+
 The host npm proxy refused advisory connections. The patched-lockfile npm audit
 completed through an isolated trusted Node container with a read-only mount and
 no installation or project scripts. The three remaining moderate reports concern

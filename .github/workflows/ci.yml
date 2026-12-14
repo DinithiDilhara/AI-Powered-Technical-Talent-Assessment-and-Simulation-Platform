@@ -201,7 +201,9 @@ jobs:
           docker build --build-arg "BASE_IMAGE=$EXECUTION_PYTHON_IMAGE" -t talentforge-python-runtime:ci ./ExecutionService/runtime-images/python
           docker build --build-arg "BASE_IMAGE=$EXECUTION_NODE_IMAGE" -t talentforge-node-runtime:ci ./ExecutionService/runtime-images/node
       - name: Scan Python runtime image
+        id: scan-python-runtime
         if: vars.MEMBER4_PYTHON_BASE_IMAGE != '' && vars.MEMBER4_NODE_BASE_IMAGE != ''
+        continue-on-error: true
         uses: anchore/scan-action@11983a512817154c80a9db660c1a184be7513ed6 # v7.4.3
         with:
           image: talentforge-python-runtime:ci
@@ -209,7 +211,9 @@ jobs:
           severity-cutoff: high
           output-format: table
       - name: Scan Node runtime image
+        id: scan-node-runtime
         if: vars.MEMBER4_PYTHON_BASE_IMAGE != '' && vars.MEMBER4_NODE_BASE_IMAGE != ''
+        continue-on-error: true
         uses: anchore/scan-action@11983a512817154c80a9db660c1a184be7513ed6 # v7.4.3
         with:
           image: talentforge-node-runtime:ci
@@ -217,6 +221,8 @@ jobs:
           severity-cutoff: high
           output-format: table
       - name: Scan backend image
+        id: scan-backend
+        continue-on-error: true
         uses: anchore/scan-action@11983a512817154c80a9db660c1a184be7513ed6 # v7.4.3
         with:
           image: talentforge-backend:ci
@@ -224,6 +230,8 @@ jobs:
           severity-cutoff: high
           output-format: table
       - name: Scan frontend image
+        id: scan-frontend
+        continue-on-error: true
         uses: anchore/scan-action@11983a512817154c80a9db660c1a184be7513ed6 # v7.4.3
         with:
           image: talentforge-frontend:ci
@@ -231,10 +239,41 @@ jobs:
           severity-cutoff: high
           output-format: table
       - name: Scan execution controller image
+        id: scan-execution-controller
+        continue-on-error: true
         uses: anchore/scan-action@11983a512817154c80a9db660c1a184be7513ed6 # v7.4.3
         with:
           image: talentforge-execution-controller:ci
           fail-build: true
           severity-cutoff: high
           output-format: table
+      - name: Enforce image vulnerability gates
+        if: always()
+        env:
+          PYTHON_RUNTIME_SCAN: ${{ steps.scan-python-runtime.outcome }}
+          NODE_RUNTIME_SCAN: ${{ steps.scan-node-runtime.outcome }}
+          BACKEND_SCAN: ${{ steps.scan-backend.outcome }}
+          FRONTEND_SCAN: ${{ steps.scan-frontend.outcome }}
+          CONTROLLER_SCAN: ${{ steps.scan-execution-controller.outcome }}
+        run: |
+          failed=0
+          for scan in "Python runtime:$PYTHON_RUNTIME_SCAN" "Node runtime:$NODE_RUNTIME_SCAN"; do
+            name="${scan%%:*}"
+            outcome="${scan#*:}"
+            if [ "$outcome" != "success" ] && [ "$outcome" != "skipped" ]; then
+              echo "::error::$name image scan failed (outcome: $outcome)"
+              failed=1
+            fi
+          done
+          for scan in "Backend:$BACKEND_SCAN" "Frontend:$FRONTEND_SCAN" "Execution controller:$CONTROLLER_SCAN"; do
+            name="${scan%%:*}"
+            outcome="${scan#*:}"
+            if [ "$outcome" != "success" ]; then
+              echo "::error::$name image scan failed or did not run (outcome: $outcome)"
+              failed=1
+            fi
+          done
+          if [ "$failed" -ne 0 ]; then
+            exit 1
+          fi
 
