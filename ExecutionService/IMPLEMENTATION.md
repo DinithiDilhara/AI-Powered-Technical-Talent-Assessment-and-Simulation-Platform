@@ -1,17 +1,37 @@
 # Member 4 execution implementation
 
-## Phase 1: policy and boundary validation
+## Execution worker status
 
-This phase adds `runtime_policy.py`, `contract_v2.py`, and service tests only.
-It does not register `/execute`, dispatch jobs, transfer source, run candidate
-processes, or change existing workspace lifecycle behavior. The current backend
-continues to receive the existing safe 501 response for its missing execution
-operation when the service is reachable. No environment switch enables v2.
+The private v2 contract and a Docker-backed worker now exist in the existing
+ExecutionService. The worker stages validated source in-memory as a tar archive,
+creates a fresh container per test case, uses only digest-bound Python 3.12 or
+Node 22 runtimes, captures bounded streams, enforces per-case and overall
+deadlines, supports cancellation, checks ownership labels before cleanup, and
+recovers owned containers and interrupted job records after restart.
 
-The controller, backend, frontend, Compose, database, and existing API behavior
-remain unchanged. CI now runs the contract suite and a gated workspace lifecycle
-Docker integration test; this phase is still not a working or verified
-untrusted-code executor.
+The worker's execution gate is disabled by default. The current Compose
+configuration does not set the gate, so `/workspaces/{workspace_id}/execute`
+continues to return the compatibility 404 (mapped by the current backend to
+501). Worker tests use a fake runtime; no candidate source was executed and no
+candidate container was started during implementation or verification.
+
+The gate requires all of the following operator-controlled settings:
+
+```text
+EXECUTION_ENABLED=true
+EXECUTION_HOST_VERIFIED=true
+EXECUTION_DOCKER_HOST=tcp://<dedicated-host>:2376
+EXECUTION_DOCKER_CERT_PATH=<read-only-directory-with-ca.pem-cert.pem-key.pem>
+EXECUTION_PYTHON_IMAGE=<reviewed-registry>/<image>@sha256:<approved-build-digest>
+EXECUTION_NODE_IMAGE=<reviewed-registry>/<image>@sha256:<approved-build-digest>
+```
+
+`EXECUTION_HOST_VERIFIED` is an explicit operator acknowledgement, not
+cryptographic proof of isolation. Do not set it until the dedicated daemon,
+mutual TLS, host separation, resource controls, and image provenance have been
+independently verified. The Docker CLI worker always targets the explicit
+execution host and TLS certificates; existing workspace lifecycle Docker calls
+remain unchanged.
 
 ### Runtime policy
 
@@ -31,10 +51,12 @@ There is no fallback to `WORKSPACE_IMAGE`, a mutable tag, or an automatic pull.
 The old lifecycle image setting retains its existing behavior.
 
 The fixed runtime commands and frozen `DEFAULT_LIMITS` implement the approved
-policy: 0.5 CPU, 256 MiB memory, 64 PIDs, 64/16 MiB writable workspace/temp storage,
-bounded source/input/output, and at most a 300-second job budget. These are
-configuration ceilings; actual cgroup/deadline enforcement belongs to the next
-phase and has not been demonstrated by policy unit tests.
+policy: 0.5 CPU, 256 MiB memory, 64 PIDs, 64/16 MiB no-exec workspace/temp
+tmpfs, no network, read-only root filesystem, dropped capabilities, no-new-
+privileges, bounded source/input/output, and at most a 300-second job budget.
+The Docker adapter applies these options; tests inspect the generated Docker
+configuration without starting containers. Enforcement still requires
+verification on the approved dedicated host.
 
 ### Validation boundary
 
@@ -51,10 +73,12 @@ hashing sorts paths and preserves file content exactly. `fingerprint()` includes
 the entire normalized private request, including identity, source, runtime,
 policy, test manifest/input/order, limits, purpose, and deadlines.
 
-Parsing is not admission or authorization. Future handlers must also call
-`validate_admission()` with a trusted clock, route workspace ID, and preview
-lease deadline, verify persisted ownership/receipt state, resolve an approved
-image, and check the verified execution-host readiness gate before any effect.
+Parsing is not admission or authorization. The gated HTTP handler enforces the
+body byte ceiling while streaming, then calls `validate_admission()` with a
+trusted clock, route workspace ID, and persisted workspace state/deadline. It
+resolves approved digest bindings and requires the explicit execution-host gate
+before any worker effect. Backend task/run ownership and receipt integration
+remain an upstream contract responsibility.
 
 `parse_run_observation()` validates PRIVATE process evidence, not scores. Call
 `validate_for(request)` before accepting it. Expected outputs, pass/points fields,
@@ -76,21 +100,27 @@ backend test dependencies installed in the ignored `.venv`:
 .\.venv\Scripts\python.exe -B -m unittest discover -s ExecutionService/tests -v
 ```
 
-Existing regression tests remain in `Backend/tests`. Use a disposable test
-database for PostgreSQL checks; never point them at application data. Real Docker
-checks remain opt-in and must run on isolated test infrastructure. No candidate
-source is evaluated by the new validation/policy tests.
+ExecutionService unit tests include mocked worker success for both logical
+runtimes, invalid source, hard deadlines, output flooding, runtime errors,
+cancellation, cleanup failure, durable idempotency, restart recovery, source
+archive contents, container ownership, and generated container restrictions.
+The Docker CLI and process launches are mocked; tests never start Docker or run
+candidate source. Existing regression tests remain in `Backend/tests`. Use a
+disposable test database for PostgreSQL checks; never point them at application
+data.
+Real Docker execution checks are not run from this shared application host.
 
 The GitHub workflow includes:
 
-- Python 3.12 contract and compatibility tests.
+- Python 3.12 contract, worker, and compatibility tests.
 - Bandit static analysis and `pip-audit` for the controller's Python
   dependencies. Bandit's B108 rule is excluded because `/tmp` is an explicitly
   size-limited private tmpfs inside the workspace container, not a host temp
   directory.
 - A Docker lifecycle integration test on an ephemeral GitHub-hosted runner;
   it starts only the fixed workspace keeper process and does not execute
-  candidate source.
+  candidate source. The candidate execution worker has no automatic enable
+  configuration in CI.
 - Compose validation and local image builds for the existing backend, frontend,
   and workspace controller.
 
@@ -114,10 +144,9 @@ production artifacts.
 - The backend's current workspace submission route marks the whole assessment
   submission as `submitted`. Do not connect task-level execution to that route
   until the owner agrees the task-versus-assessment completion contract.
-- Member 4: build trusted Python/Node keeper and staging images, implement fresh
-  per-case execution, bounded streams, autonomous hard deadlines, cancellation,
-  idempotent jobs and owned cleanup. Package the new modules deliberately: the
-  current controller Dockerfile copies only `main.py` and starts `main:app`.
+- Member 4: prepare approved runtime images and complete dedicated-host
+  acceptance before enabling the worker. Validate task-level API/result
+  compatibility before connecting the current backend.
 
 Before untrusted workloads are enabled, deploy the EXISTING ExecutionService
 onto a dedicated Linux execution VM/host and separate Docker daemon. Verify
