@@ -217,10 +217,10 @@ class DedicatedHostAcceptanceTests(unittest.TestCase):
             self.assertEqual(result.returncode, 0)
             self.assertEqual(result.stdout.strip(), b"", "An owned acceptance container remains")
 
-    def request(self, runtime, source, *, tests=None, purpose="preview"):
+    def request(self, runtime, source, *, tests=None, purpose="preview", additional_files=()):
         request = build_request(
             runtime=runtime,
-            files=[{"path": "main.py" if runtime == "python-3.12" else "main.js", "content": source}],
+            files=[{"path": "main.py" if runtime == "python-3.12" else "main.js", "content": source}, *additional_files],
             tests=tests, purpose=purpose,
         )
         self.run_ids.append(request.run_id)
@@ -295,6 +295,10 @@ class DedicatedHostAcceptanceTests(unittest.TestCase):
         self.assertEqual(result.outcome, "completed")
         self.assertEqual([base64.b64decode(case.stdout_base64) for case in result.case_observations], [b"fresh\n", b"fresh\n"])
         self.assertEqual(len(self.driver.created), 2)
+        other = self.request("python-3.12", source)
+        self.assertNotEqual(other.workspace_id, request.workspace_id)
+        separate = self.worker.execute(other)
+        self.assertEqual(base64.b64decode(separate.case_observations[0].stdout_base64), b"fresh\n")
 
     def test_cancellation_stops_a_running_preview_and_confirms_cleanup(self):
         request = self.request("python-3.12", "import time\ntime.sleep(60)\n", tests=[{
@@ -341,6 +345,124 @@ class DedicatedHostAcceptanceTests(unittest.TestCase):
         self.assertEqual(waited.returncode, 0)
         self.assertFalse(self.driver._inspect_owned(identifier, request.run_id)["State"]["Running"])
         self.assertLess(time.monotonic(), deadline + 10)
+
+    def test_multifile_imports_work_in_both_runtimes(self):
+        fixtures = (
+            ("python-3.12", "from helper import value\nprint(value)\n", "helper.py", "value=42\n"),
+            ("node-22", "console.log(require('./helper.js').value)\n", "helper.js", "exports.value=42;\n"),
+        )
+        for runtime, source, path, helper in fixtures:
+            with self.subTest(runtime=runtime):
+                result = self.worker.execute(self.request(runtime, source, additional_files=[{"path": path, "content": helper}]))
+                self.assertEqual(result.outcome, "completed")
+                self.assertEqual(base64.b64decode(result.case_observations[0].stdout_base64), b"42\n")
+
+    def test_syntax_and_runtime_errors_are_observations_with_cleanup(self):
+        for runtime, source in (
+            ("python-3.12", "def broken(:\n"), ("python-3.12", "raise RuntimeError('fixture')\n"),
+            ("node-22", "const broken = ;\n"), ("node-22", "throw new Error('fixture');\n"),
+        ):
+            with self.subTest(runtime=runtime, source=source):
+                result = self.worker.execute(self.request(runtime, source))
+                case = result.case_observations[0]
+                self.assertIn(case.process_status, ("compilation_error", "runtime_error"))
+                self.assertNotEqual(case.exit_code, 0)
+                self.assertTrue(base64.b64decode(case.stderr_base64))
+                self.assertEqual(result.cleanup_state, "complete")
+
+    def test_network_root_filesystem_and_executable_tmpfs_are_denied(self):
+        source = """import json,os,socket,subprocess
+checks={}
+try:
+    with socket.create_connection(('192.0.2.1',80),timeout=0.3): pass
+    checks['network']=False
+except OSError: checks['network']=True
+try:
+    open('/talentforge-forbidden','w').close()
+    checks['root_write']=False
+except OSError: checks['root_write']=True
+path='/workspace/executable-fixture'
+with open(path,'w') as handle: handle.write('#!/bin/sh\\nexit 0\\n')
+os.chmod(path,0o700)
+try:
+    subprocess.run([path],check=False,timeout=1)
+    checks['tmpfs_noexec']=False
+except PermissionError: checks['tmpfs_noexec']=True
+checks['no_socket']=not os.path.exists('/var/run/docker.sock')
+checks['no_host_certificates']=not os.path.exists('/certificates/key.pem')
+print(json.dumps(checks))
+"""
+        result = self.worker.execute(self.request("python-3.12", source))
+        checks = json.loads(base64.b64decode(result.case_observations[0].stdout_base64))
+        self.assertEqual(checks, {name: True for name in (
+            "network", "root_write", "tmpfs_noexec", "no_socket", "no_host_certificates",
+        )})
+
+    def test_memory_ceiling_and_cpu_quota_are_visible_and_effective(self):
+        # The allocation is bounded, not an unbounded memory bomb. A killed child
+        # may be reported as runtime_error; it must never allocate past 256 MiB.
+        source = """import json,time
+from pathlib import Path
+print(json.dumps({'memory':Path('/sys/fs/cgroup/memory.max').read_text().strip(),'cpu':Path('/sys/fs/cgroup/cpu.max').read_text().strip()}),flush=True)
+started=time.monotonic(); cpu=time.process_time()
+while time.monotonic()-started < 2: pass
+print(json.dumps({'wall':time.monotonic()-started,'cpu':time.process_time()-cpu}),flush=True)
+data=bytearray(300*1024*1024)
+print('allocation-exceeded-policy',flush=True)
+"""
+        result = self.worker.execute(self.request("python-3.12", source, tests=[{
+            "testCaseId": 11, "visibility": "public", "stdin": "null\n", "timeoutSeconds": 10,
+        }]))
+        case = result.case_observations[0]
+        output = base64.b64decode(case.stdout_base64).decode()
+        limits, usage = (json.loads(line) for line in output.splitlines()[:2])
+        self.assertEqual(int(limits["memory"]), 256 * 1024 * 1024)
+        quota, period = map(int, limits["cpu"].split())
+        self.assertAlmostEqual(quota / period, 0.5)
+        self.assertLess(usage["cpu"], usage["wall"] * 0.8 + 0.1)
+        self.assertNotIn("allocation-exceeded-policy", output)
+        self.assertIn(case.process_status, ("memory_limit", "runtime_error"))
+        self.assertEqual(result.cleanup_state, "complete")
+
+    def test_pid_limit_denies_a_bounded_number_of_forks(self):
+        source = """import errno,json,os,signal,time
+children=[]; blocked=False
+try:
+    for number in range(80):
+        try: child=os.fork()
+        except OSError as error:
+            if error.errno != errno.EAGAIN: raise
+            blocked=True; break
+        if child == 0:
+            time.sleep(3); os._exit(0)
+        children.append(child)
+finally:
+    for child in children:
+        try: os.kill(child,signal.SIGKILL)
+        except ProcessLookupError: pass
+    for child in children: os.waitpid(child,0)
+print(json.dumps({'blocked':blocked,'children':len(children)}))
+"""
+        result = self.worker.execute(self.request("python-3.12", source))
+        output = json.loads(base64.b64decode(result.case_observations[0].stdout_base64))
+        self.assertTrue(output["blocked"])
+        self.assertGreater(output["children"], 0)
+        self.assertLess(output["children"], DEFAULT_LIMITS.pids_limit)
+        self.assertEqual(result.cleanup_state, "complete")
+
+    def test_reopened_job_store_recovers_owned_orphan_without_reexecuting_source(self):
+        request = self.request("python-3.12", "# Never dispatched during restart recovery\n")
+        self.worker.store.claim(request)
+        runtime = self.gate.runtimes[request.runtime]
+        identifier = self.driver._create(request, 11, self.driver._safe_container_name(request.run_id, 11), runtime, time.monotonic() + 10)
+        started = self.driver._run_cli(self.driver._command("start", identifier))
+        self.assertEqual(started.returncode, 0)
+        reopened = JobStore(self.worker.store.path)
+        new_driver = DockerRuntimeDriver(self.gate)
+        reopened.recover_interrupted(new_driver)
+        result = reopened.get(request.run_id, request.workspace_id)
+        self.assertEqual((result.outcome, result.cleanup_state), ("unavailable", "complete"))
+        self.assertEqual(result.case_observations, ())
 
 
 if __name__ == "__main__":

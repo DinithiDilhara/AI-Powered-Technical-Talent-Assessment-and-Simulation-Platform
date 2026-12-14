@@ -1,6 +1,6 @@
 # Trusted execution runtime images
 
-These recipes wrap reviewed Python 3.12 and Node.js 22 Linux images for the existing worker. They install no packages and include no candidate source, test data, application files, credentials, or Docker client/socket. Builds require `BASE_IMAGE` with a fully qualified SHA-256 digest and validate the interpreter version. The worker supplies its own fixed keeper/stager/program commands and runs the candidate as UID/GID `65534:65534`; image defaults use the separate keeper UID/GID `65533:65533`.
+These recipes wrap reviewed Python 3.12 and Node.js 22 Linux images for the existing worker. They install no packages and include no candidate source, test data, application files, credentials, or Docker client/socket. The Node recipe removes inherited npm, Corepack and Yarn, including vulnerable bundled dependencies; v2 invokes Node directly and provides no package-install operation. Builds require `BASE_IMAGE` with a fully qualified SHA-256 digest and validate the interpreter version. The worker supplies its own fixed keeper/stager/program commands and runs the candidate as UID/GID `65534:65534`; image defaults use the separate keeper UID/GID `65533:65533`.
 
 ## Review and build
 
@@ -26,6 +26,6 @@ After approved publication, obtain and review the **output** image manifest dige
 
 ## Verification still required
 
-No Docker image build, download, or runtime acceptance test was performed when adding these recipes. Keep `EXECUTION_ENABLED=false`. Building images alone does not verify isolation.
+Local unapproved review artifacts were built on 2026-12-15 using immutable official Python/Node base manifests. Only fixed trusted version/build checks were run, with no candidate files. See `docs/MEMBER4_SECURITY_DECISION.md` for scan evidence and remaining findings. These artifacts are not approved registry digests; no runtime acceptance test has been performed. Keep `EXECUTION_ENABLED=false`. Building images alone does not verify isolation.
 
 Before enabling execution, verify the output digests on the dedicated execution host, the supported interpreter paths, non-root keeper/candidate separation, writable tmpfs staging, fresh filesystems for every case, disabled network, read-only root, effective CPU/memory/PID controls, independent deadlines, output limits, cancellation, restart recovery and ownership-checked cleanup. Run the opt-in execution acceptance tests there and record evidence. Do not run candidate fixtures on the shared Docker Desktop daemon. Host isolation, image approval, infrastructure details and successful acceptance tests remain release requirements.

@@ -280,20 +280,24 @@ Only after the separate approval, the equivalent restricted-runner command is:
 python3 -B -m unittest ExecutionService.tests.test_dedicated_host.DedicatedHostAcceptanceTests -v
 ```
 
-The six live tests cover both runtime versions and candidate UID, observed Docker
+The twelve live tests cover both runtime versions and candidate UID, observed Docker
 resource/security configuration, staged input, deadlines, bounded output, fresh
 public/hidden case filesystems, preview cancellation, owned-container cleanup, and
 a detached fixture terminated by the keeper without controller timer polling.
+The added controlled fixtures prepare multi-file imports, syntax/runtime errors,
+network/root-write/tmpfs-execution denial, memory ceiling and CPU quota behavior,
+bounded PID exhaustion, cross-workspace filesystems and reopened-store orphan
+recovery. They remain **not run** until a dedicated host is approved.
 All source is fixed test code; do not substitute candidate programs or real hidden
 tests. Cleanup targets only run IDs created by this suite and never deletes Docker
 volumes or other workloads. The hard keeper deadline bounds a fixture if the test
 client is interrupted; operators must still reconcile owned containers after any
 runner/daemon outage.
 
-These tests do not yet verify effective memory/PID/CPU exhaustion behavior, all
-network and filesystem escape attempts, full controller restart/daemon outage,
-application/database-host separation, backend ownership, or candidate-visible
-hidden-result projection. Record those remaining acceptance checks separately.
+Prepared fixtures do not establish effective restrictions until they pass on the
+approved host. Full controller-process restart/daemon outage, all escape attempts,
+application/database-host separation, end-to-end backend ownership and
+candidate-visible hidden-result projection still require recorded acceptance.
 No public untrusted execution may be enabled from this code-only addition or from
 a unit-test pass.
 

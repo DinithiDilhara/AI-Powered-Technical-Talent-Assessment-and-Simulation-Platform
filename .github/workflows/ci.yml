@@ -134,7 +134,7 @@ jobs:
       - name: Install security scanners
         run: python -m pip install bandit==1.9.4 pip-audit==2.10.1
       - name: Scan service code
-        run: bandit -q -ll -r ExecutionService -x ExecutionService/tests -s B108
+        run: bandit -q -ll -r ExecutionService deployment -x ExecutionService/tests,deployment/tests -s B108
       - name: Audit service dependencies
         run: pip-audit -r ExecutionService/requirements.txt
 
