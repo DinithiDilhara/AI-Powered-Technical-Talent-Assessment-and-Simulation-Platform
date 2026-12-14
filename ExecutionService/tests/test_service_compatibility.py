@@ -86,7 +86,8 @@ class ServiceCompatibilityTests(unittest.TestCase):
         token = "test-only-" + "x" * 40
         payload = build_request().model_dump(mode="json", by_alias=True)
         accepted_at = datetime.now(timezone.utc) - timedelta(seconds=60)
-        deadline_at = datetime.now(timezone.utc) - timedelta(seconds=30)
+        # One clock sample keeps this replay fixture within its exact budget.
+        deadline_at = accepted_at + timedelta(seconds=30)
         payload["acceptedAt"] = accepted_at.isoformat().replace("+00:00", "Z")
         payload["deadlineAt"] = deadline_at.isoformat().replace("+00:00", "Z")
         contract = parse_execute_request(json.dumps(payload).encode())

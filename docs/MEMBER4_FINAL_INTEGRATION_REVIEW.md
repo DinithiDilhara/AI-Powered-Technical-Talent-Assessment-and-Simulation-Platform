@@ -66,11 +66,29 @@ frontend application/tooling. Security thresholds and CI protections were retain
 | Patched frontend image, Node 22 | **44 passed**, 0 failed/skipped; lint and production asset build passed |
 | Application image builds | Backend, frontend and controller passed |
 | Docker Scout high/critical gate | All 3 application images passed with **0 critical / 0 high** |
+| Remote Grype image gate | Blocked by SQLite/BusyBox findings described below; no security exception applied |
 | Pinned Python requirements audit | No known vulnerabilities (`--disable-pip --no-deps`) |
 | ExecutionService Bandit | Existing medium/high gate passed; no threshold changes |
 | npm CI-equivalent audit gate | `--audit-level=high` exited 0: **0 critical, 0 high, 3 moderate** |
 | Configuration validation | 5 Compose configurations; 4 workflow YAML files and embedded Python passed |
 | Source hygiene | Diff whitespace, tracked-file review and credential-pattern checks passed |
+
+The first remote standalone service run exposed a test-fixture clock race: two
+separate clock samples made a nominal 30-second interval exceed its strict budget
+by microseconds. The replay fixture now derives its deadline from one acceptance
+timestamp. Production deadline validation and security limits are unchanged.
+
+The remote Grype database also reports `CVE-2026-119586` against `sqlite-libs`
+and `CVE-2026-38753`, `CVE-2026-38754`, `CVE-2026-38755` against BusyBox packages.
+This differs from the local Scout result. The backend contains the SQLite library
+but no `sqlite3` CLI; the [SQLite vendor analysis](https://www.sqlite.org/cves.html)
+describes the first finding as CLI-specific and not a core-library vulnerability.
+The [BusyBox maintainer clarification](https://lists.busybox.net/pipermail/busybox/2026-July/092392.html)
+documents Medium/Low CNA scores alongside older High CISA-ADP scores. Grype's
+reported distro findings currently have no fixed version. These facts require
+security-owner review before a scoped exception or severity-source policy change;
+the image gate remains blocking. No ignore list, threshold reduction, forced
+merge or branch-protection bypass was added.
 
 The host npm proxy refused advisory connections. The patched-lockfile npm audit
 completed through an isolated trusted Node container with a read-only mount and
@@ -116,7 +134,8 @@ finalizes an assessment. Consumers must retain these approved boundaries.
 - Complete the Member 2 and Members 1/3 implementation handoffs above. Approval of
   the integration decisions does not supply the missing frontend data wiring.
 - Obtain remote CI evidence for the pushed commit and owner implementation reviews.
-  The remaining moderate tooling reports are recorded rather than hidden.
+  The Grype image findings currently block CI; any exception needs security-owner
+  approval. The remaining moderate tooling reports are recorded rather than hidden.
 
 Estimated Member 4 repository implementation completion: **95%**. Dedicated-host
 acceptance and deployment readiness remain outstanding; this is not a production
