@@ -1,4 +1,4 @@
-"""Apply the owner's expiring PR-only acceptance to complete, unfiltered reports.
+"""Apply separate owner-approved, expiring CI decisions to unfiltered reports.
 
 This does not alter Grype results. Release/runtime scans never invoke this tool.
 All unknown High/Critical matches and missing/invalid evidence remain blocking.
@@ -15,6 +15,9 @@ from datetime import datetime, timezone
 
 ROOT = Path(__file__).resolve().parents[1]
 POLICY = ROOT / '.github/security/pr17-ci-acceptance.json'
+DEVELOPMENT_POLICY = ROOT / '.github/security/development-ci-acceptance.json'
+DEVELOPMENT_EXPIRY = '2026-12-18T00:00:00Z'
+REPOSITORY = 'DinithiDilhara/AI-Powered-Technical-Talent-Assessment-and-Simulation-Platform'
 COMPONENTS = {
     'backend': ('Backend', 'talentforge-backend:ci', 'grype-backend.json'),
     'frontend': ('Frontend', 'talentforge-frontend:ci', 'grype-frontend.json'),
@@ -37,16 +40,40 @@ def command(*arguments):
     return result.stdout
 
 
+def development_scope(environment):
+    event, ref = environment.get('GITHUB_EVENT_NAME'), environment.get('GITHUB_REF', '')
+    return (
+        (event == 'push' and ref == 'refs/heads/development')
+        or (event == 'pull_request' and re.fullmatch(r'refs/pull/[1-9][0-9]*/merge', ref)
+            and environment.get('GITHUB_BASE_REF') == 'development'
+            and environment.get('GITHUB_HEAD_REF') == 'fix/development-image-security'
+            and environment.get('RISK_HEAD_REPOSITORY') == REPOSITORY)
+    )
+
+
 def check_policy(policy, environment, now):
-    if (policy['id'] != 'TF-PR17-CI-2026-12-15' or policy['scope'] != 'pr17-application-image-ci-only'
-            or policy['authorizedBy'] != 'Project requester, self-identified Member 4 security owner'
-            or environment.get('GITHUB_ACTIONS') != 'true'
-            or environment.get('GITHUB_REPOSITORY') != 'DinithiDilhara/AI-Powered-Technical-Talent-Assessment-and-Simulation-Platform'
-            or environment.get('GITHUB_WORKFLOW') != 'TalentForge CI'
-            or (environment.get('GITHUB_EVENT_NAME'), environment.get('GITHUB_REF')) not in {
+    if (environment.get('GITHUB_ACTIONS') != 'true'
+            or environment.get('GITHUB_REPOSITORY') != REPOSITORY
+            or environment.get('GITHUB_WORKFLOW') != 'TalentForge CI'):
+        raise EvidenceError('Risk acceptance is restricted to the authorized repository/workflow')
+    if policy['id'] == 'TF-DEVELOPMENT-CI-2026-12-15':
+        authorized = (
+            policy['scope'] == 'development-application-image-ci-only'
+            and policy['authorizedBy'] == 'Project requester, authorized TalentForge security owner'
+            and policy['expiresAt'] == DEVELOPMENT_EXPIRY
+            and development_scope(environment)
+        )
+    else:
+        authorized = (
+            policy['id'] == 'TF-PR17-CI-2026-12-15'
+            and policy['scope'] == 'pr17-application-image-ci-only'
+            and policy['authorizedBy'] == 'Project requester, self-identified Member 4 security owner'
+            and (environment.get('GITHUB_EVENT_NAME'), environment.get('GITHUB_REF')) in {
                 ('push', 'refs/heads/sprint2/member4-devops'),
                 ('pull_request', 'refs/pull/17/merge'),
-            }):
+            }
+        )
+    if not authorized:
         raise EvidenceError('Risk acceptance is restricted to the authorized PR/branch CI scope')
     issued = datetime.fromisoformat(policy['issuedAt'].replace('Z', '+00:00'))
     expiry = datetime.fromisoformat(policy['expiresAt'].replace('Z', '+00:00'))
@@ -142,9 +169,11 @@ def evaluate(report, approval, *, component, image, packages, sqlite_cli, revisi
 
 
 def main():
-    output = {'policy': 'TF-PR17-CI-2026-12-15', 'images': [], 'status': 'blocked'}
+    output = {'images': [], 'status': 'blocked'}
     try:
-        policy = json.loads(POLICY.read_text(encoding='utf-8'))
+        path = DEVELOPMENT_POLICY if development_scope(os.environ) else POLICY
+        policy = json.loads(path.read_text(encoding='utf-8'))
+        output['policy'] = policy['id']
         now = datetime.now(timezone.utc)
         check_policy(policy, os.environ, now)
         output.update(expiresAt=policy['expiresAt'], reviewedAt=now.isoformat())
@@ -174,8 +203,9 @@ def main():
             ))
         if any(image['blocking'] for image in output['images']):
             raise EvidenceError('Unaccepted High/Critical vulnerabilities remain blocking')
-        output['status'] = 'accepted-for-pr-ci-only'
-        print('PR-only image risk review passed; findings retained; publication/deployment/execution remain unapproved')
+        output['status'] = ('accepted-for-development-ci-only' if path == DEVELOPMENT_POLICY
+                            else 'accepted-for-pr-ci-only')
+        print('CI-only image risk review passed; findings retained; publication/deployment/execution remain unapproved')
         return 0
     except (EvidenceError, KeyError, TypeError, ValueError, OSError):
         print('Image risk review blocked: missing/expired approval, changed inputs, invalid evidence or unaccepted vulnerabilities')

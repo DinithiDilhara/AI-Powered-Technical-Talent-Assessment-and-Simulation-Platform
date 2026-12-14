@@ -254,11 +254,12 @@ jobs:
           severity-cutoff: high
           output-format: json
           output-file: grype-execution-controller.json
-      - name: Apply expiring PR 17 application-image CI risk review
+      - name: Apply separately approved expiring application-image CI risk review
         id: application-risk-review
-        if: always() && (github.ref == 'refs/heads/sprint2/member4-devops' || github.ref == 'refs/pull/17/merge')
+        if: always() && (github.ref == 'refs/heads/sprint2/member4-devops' || github.ref == 'refs/pull/17/merge' || github.ref == 'refs/heads/development' || (github.event_name == 'pull_request' && github.base_ref == 'development' && github.head_ref == 'fix/development-image-security' && github.event.pull_request.head.repo.full_name == github.repository))
         continue-on-error: true
         env:
+          RISK_HEAD_REPOSITORY: ${{ github.event.pull_request.head.repo.full_name }}
           BACKEND_SCAN: ${{ steps.scan-backend.outcome }}
           FRONTEND_SCAN: ${{ steps.scan-frontend.outcome }}
           CONTROLLER_SCAN: ${{ steps.scan-execution-controller.outcome }}
