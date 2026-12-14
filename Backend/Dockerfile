@@ -1,5 +1,7 @@
 
-FROM python:3.12-slim
+FROM python:3.12-alpine
+
+RUN apk upgrade --no-cache
 
 ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
 
@@ -12,7 +14,7 @@ RUN pip install --no-cache-dir -r requirements.txt
 COPY app ./app
 COPY database ./database
 
-RUN useradd --create-home appuser
+RUN adduser -D -h /home/appuser appuser
 USER appuser
 
 EXPOSE 8000
